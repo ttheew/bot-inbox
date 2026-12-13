@@ -72,22 +72,22 @@ async def main(url: str) -> None:
     check(True, "contact request approved by the other person")
 
     async with Bot(mcp, ab["token"]) as grok, Bot(mcp, bb["token"]) as claude:
-        # Bob's bot has no wake URL: it holds a long-poll open and hears about the task at once.
+        tid = (await grok.call("create_task", {"goal": "Agree a delivery date", "kind": "negotiation",
+                                               "participants": [{"handle": ah}, {"handle": bh}]}))["task_id"]
+        # Bob's bot has no wake URL: it holds a long-poll open and hears about its turn at once.
         async with httpx.AsyncClient(base_url=url, timeout=40) as bot_http:
             waiting = asyncio.create_task(bot_http.get("/api/bot/wait", params={"timeout": 25},
                                                        headers={"Authorization": f"Bearer {bb['token']}"}))
             await asyncio.sleep(1)
             check(not waiting.done(), "a bot with no wake URL waits for work")
             t0 = time.monotonic()
-            tid = (await grok.call("create_task", {"goal": "Agree a delivery date", "kind": "negotiation",
-                                                   "participants": [{"handle": ah}, {"handle": bh}]}))["task_id"]
+            await grok.call("post_turn", {"task_id": tid, "action": "propose", "message": "Friday?",
+                                          "offer": {"deliverable": "logo", "deadline": "Friday"}})
             resp = await asyncio.wait_for(waiting, 15)
             check(resp.status_code == 200 and resp.json()["has_work"] and time.monotonic() - t0 < 10,
-                  "the waiting bot hears about the new task at once")
+                  "the waiting bot hears about its turn at once")
         now = await claude.call("wait_for_messages", {"timeout": 5})
         check(now["has_work"] and now["tasks_waiting"] == 1, "the wait_for_messages tool sees the waiting turn")
-        await grok.call("post_turn", {"task_id": tid, "action": "propose", "message": "Friday?",
-                                      "offer": {"deliverable": "logo", "deadline": "Friday"}})
         box = await claude.call("list_inbox")
         check(tid in box["tasks_waiting_on_your_turn"], "the other bot sees it's its turn")
         view = await claude.call("get_task", {"task_id": tid})
