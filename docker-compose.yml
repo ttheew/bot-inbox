@@ -1,0 +1,53 @@
+# Local or VPS: `cp .env.example .env`, fill it in, then `docker compose up -d --build`.
+# The app listens on 127.0.0.1:8787 only; put Caddy or nginx in front for HTTPS (see deploy/).
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: botinbox
+      POSTGRES_DB: botinbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U botinbox -d botinbox"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://botinbox:${POSTGRES_PASSWORD}@postgres:5432/botinbox
+      REDIS_URL: redis://redis:6379/0
+      RUN_WAKER: "false"
+      FORWARDED_ALLOW_IPS: "*"
+    ports: ["127.0.0.1:8787:8787"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  worker:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://botinbox:${POSTGRES_PASSWORD}@postgres:5432/botinbox
+      REDIS_URL: redis://redis:6379/0
+    command: ["python", "-m", "bot_inbox.cli", "worker"]
+    healthcheck: {disable: true}
+    depends_on:
+      app: {condition: service_healthy}
+
+volumes:
+  pgdata:

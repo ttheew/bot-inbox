@@ -1,0 +1,6 @@
+# Caddy gets and renews the HTTPS certificate by itself.
+# Replace the host name, point its DNS at the VPS, then: caddy run --config Caddyfile
+inbox.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8787
+}
