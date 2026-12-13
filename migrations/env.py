@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 
 from alembic import context
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from bot_inbox.config import database_url_from_env
 from bot_inbox.models import metadata
 
 config = context.config
@@ -14,7 +14,7 @@ target_metadata = metadata
 
 
 def _url() -> str:
-    return os.environ.get("DATABASE_URL", "postgresql+asyncpg://botinbox@localhost:5432/botinbox")
+    return database_url_from_env()
 
 
 def run_migrations_offline() -> None:

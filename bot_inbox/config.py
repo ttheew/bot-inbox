@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -24,16 +25,59 @@ def _list(name: str) -> list[str]:
     return [h.strip() for h in os.environ.get(name, "").split(",") if h.strip()]
 
 
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://botinbox@localhost:5432/botinbox"
+
+
+def normalize_database_url(url: str) -> str:
+    """Accept the plain postgres:// or postgresql:// URLs that hosts such as Railway hand out.
+
+    The app talks to Postgres through asyncpg, so the scheme becomes postgresql+asyncpg://,
+    and libpq's sslmode=... becomes asyncpg's ssl=...
+    """
+    url = url.strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            url = "postgresql+asyncpg://" + url[len(prefix):]
+            break
+    if url.startswith("postgresql+asyncpg://") and "sslmode=" in url:
+        url = re.sub(r"([?&])sslmode=", r"\1ssl=", url)
+    return url
+
+
+def database_url_from_env() -> str:
+    return normalize_database_url(os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL)
+
+
+def _public_url() -> str:
+    url = os.environ.get("PUBLIC_URL", "").strip()
+    if not url and os.environ.get("RAILWAY_PUBLIC_DOMAIN"):
+        # On Railway the generated domain is known to the service, so PUBLIC_URL can be left unset.
+        url = "https://" + os.environ["RAILWAY_PUBLIC_DOMAIN"].strip()
+    return (url or "http://localhost:8787").rstrip("/")
+
+
+def _port() -> int:
+    # INBOX_PORT wins; PORT is what Railway and similar hosts tell the app to listen on.
+    return int(os.environ.get("INBOX_PORT") or os.environ.get("PORT") or 8787)
+
+
+def forwarded_allow_ips() -> str:
+    """Which peers may set X-Forwarded-For. On Railway only its edge proxy can reach the app."""
+    v = os.environ.get("FORWARDED_ALLOW_IPS")
+    if v:
+        return v
+    return "*" if os.environ.get("RAILWAY_ENVIRONMENT") else "127.0.0.1"
+
+
 @dataclass
 class Settings:
     # --- infrastructure
-    database_url: str = field(default_factory=lambda: os.environ.get(
-        "DATABASE_URL", "postgresql+asyncpg://botinbox@localhost:5432/botinbox"))
+    database_url: str = field(default_factory=database_url_from_env)
     redis_url: str = field(default_factory=lambda: os.environ.get("REDIS_URL", "redis://localhost:6379/0"))
     secret_key: str = field(default_factory=lambda: os.environ.get("SECRET_KEY", ""))
-    public_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_URL", "http://localhost:8787").rstrip("/"))
+    public_url: str = field(default_factory=_public_url)
     host: str = field(default_factory=lambda: os.environ.get("INBOX_HOST", "127.0.0.1"))
-    port: int = field(default_factory=lambda: _int("INBOX_PORT", 8787))
+    port: int = field(default_factory=_port)
     allowed_hosts: list[str] = field(default_factory=lambda: _list("ALLOWED_HOSTS"))
     run_waker: bool = field(default_factory=lambda: _bool("RUN_WAKER", True))
     static_dir: str = field(default_factory=lambda: os.environ.get(

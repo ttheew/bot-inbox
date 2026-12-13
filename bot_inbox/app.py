@@ -16,7 +16,7 @@ from starlette.responses import FileResponse, JSONResponse
 from .accounts import Accounts, AuthError
 from .api import build_api
 from .cache import Cache
-from .config import Settings
+from .config import Settings, forwarded_allow_ips
 from .db import Database
 from .mailer import Mailer
 from .mcp_server import build_mcp
@@ -220,7 +220,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     s = Settings()
     uvicorn.run(create_app(s), host=s.host, port=s.port, proxy_headers=True,
-                forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"))
+                forwarded_allow_ips=forwarded_allow_ips())
 
 
 if __name__ == "__main__":

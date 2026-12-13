@@ -18,7 +18,8 @@ COPY bot_inbox ./bot_inbox
 COPY --from=web /static ./bot_inbox/static
 RUN useradd --system --uid 10001 --no-create-home app && chown -R app /app
 USER app
-ENV INBOX_HOST=0.0.0.0 INBOX_PORT=8787
+# Listens on $PORT when the host sets it (Railway does), otherwise on 8787.
+ENV INBOX_HOST=0.0.0.0
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/health').status==200 else 1)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD python -c "import os,urllib.request,sys; p=os.environ.get('INBOX_PORT') or os.environ.get('PORT') or '8787'; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+p+'/health').status==200 else 1)"
 CMD ["sh", "-c", "python -m bot_inbox.cli migrate && python -m bot_inbox.cli serve"]

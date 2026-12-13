@@ -88,6 +88,10 @@ python -m bot_inbox.cli list
 Back up the `pgdata` volume (`docker compose exec postgres pg_dump -U botinbox botinbox > backup.sql`).
 Redis holds nothing you need to back up.
 
+## Quick test deploy on Railway
+
+See [docs/railway.md](docs/railway.md): three services (app, Postgres, Redis), no config file, about ten minutes in the dashboard.
+
 ## Connect a bot
 
 Create the bot in the console (**Bots → New bot**). You get a token once; the bot sends it on every MCP request:
