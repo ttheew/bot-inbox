@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from .accounts import Accounts, client_ip
 from .config import Settings
+from .oauth import OAuth, OAuthError
 from .service import Inbox
 
 SESSION_COOKIE = "bi_session"
@@ -147,7 +148,15 @@ class HandleIn(BaseModel):
     role: str | None = None
 
 
-def build_api(get_inbox: Callable[[], Inbox], get_accounts: Callable[[], Accounts], settings: Settings) -> APIRouter:
+class ConsentIn(BaseModel):
+    request: str
+    approve: bool
+    bot_id: int | None = None
+    new_bot_name: str | None = None
+
+
+def build_api(get_inbox: Callable[[], Inbox], get_accounts: Callable[[], Accounts], settings: Settings,
+              get_oauth: Callable[[], OAuth] | None = None) -> APIRouter:
     r = APIRouter(prefix="/api")
 
     def set_session_cookies(resp: Response, sid: str, csrf: str) -> None:
@@ -191,7 +200,8 @@ def build_api(get_inbox: Callable[[], Inbox], get_accounts: Callable[[], Account
     async def config() -> dict:
         return {"registration_open": settings.registration_open,
                 "require_email_verification": settings.require_email_verification,
-                "public_url": settings.public_url, "mcp_url": settings.public_url + "/mcp",
+                "public_url": settings.public_url, "mcp_url": settings.bot_resource,
+                "owner_mcp_url": settings.owner_resource,
                 "password_min_length": settings.password_min_length}
 
     @r.post("/auth/register")
@@ -423,5 +433,47 @@ def build_api(get_inbox: Callable[[], Inbox], get_accounts: Callable[[], Account
     @r.post("/tasks/{task_id}/participants/remove")
     async def remove_participant(task_id: str, body: HandleIn, user: dict = Depends(current_user)) -> dict:
         return await get_inbox().owner_remove_participant(user, task_id, body.handle)
+
+    # ------------------------------------------------------------------ OAuth sign-in from MCP hosts
+    def oauth() -> OAuth:
+        if get_oauth is None:
+            raise HTTPException(404, "OAuth is not enabled")
+        return get_oauth()
+
+    @r.get("/oauth/request/{request_id}")
+    async def oauth_request(request_id: str) -> dict:
+        """What the consent page shows: which app, where it sends you back, and what it asks for."""
+        try:
+            return await oauth().describe(request_id)
+        except OAuthError as e:
+            raise HTTPException(e.status, e.description) from None
+
+    @r.post("/oauth/decision")
+    async def oauth_decision(body: ConsentIn, user: dict = Depends(current_user)) -> dict:
+        if body.approve and settings.require_email_verification and not user.get("email_verified_at"):
+            raise HTTPException(403, "confirm your email address first (check your inbox)")
+        bot_id = body.bot_id
+        try:
+            if body.approve and not bot_id and body.new_bot_name:
+                info = await oauth().describe(body.request)
+                if info["target"] == "bot":
+                    bot, _token, _secret = await get_inbox().create_bot(
+                        user, body.new_bot_name, "poll", description=f"Signed in from {info['client_name']}"[:200])
+                    bot_id = bot["id"]
+            return {"redirect_to": await oauth().decide(body.request, user, body.approve, bot_id)}
+        except OAuthError as e:
+            raise HTTPException(e.status, e.description) from None
+
+    @r.get("/oauth/apps")
+    async def connected_apps(user: dict = Depends(current_user)) -> list[dict]:
+        return await oauth().list_grants(user)
+
+    @r.delete("/oauth/apps/{grant_id}")
+    async def disconnect_app(grant_id: int, user: dict = Depends(current_user)) -> dict:
+        try:
+            await oauth().revoke_for_user(user, grant_id)
+        except OAuthError as e:
+            raise HTTPException(e.status, e.description) from None
+        return {"ok": True}
 
     return r

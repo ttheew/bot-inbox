@@ -244,3 +244,42 @@ owner_alerts = Table(
     Column("sent_at", Float),
     Column("attempts", Integer, nullable=False, server_default="0"),
 )
+
+# --- OAuth 2.1 for MCP hosts (see oauth.py). Codes and pending sign-ins live in Redis; these are durable.
+oauth_clients = Table(
+    "oauth_clients", metadata,
+    Column("client_id", String(512), primary_key=True),       # bic_... (registered) or an https URL (CIMD)
+    Column("client_name", String(100)),
+    Column("redirect_uris", Text, nullable=False),             # JSON list
+    Column("auth_method", String(30), nullable=False, server_default="none"),
+    Column("secret_hash", String(64)),                         # only for confidential clients
+    Column("is_metadata_doc", Boolean, nullable=False, server_default="false"),
+    Column("created_at", Float, nullable=False),
+    Column("fetched_at", Float),
+)
+
+oauth_grants = Table(
+    "oauth_grants", metadata, _id(),
+    Column("client_id", String(512), ForeignKey("oauth_clients.client_id", ondelete="CASCADE"), nullable=False,
+           index=True),
+    Column("client_name", String(100)),
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("bot_id", BigInteger, ForeignKey("bots.id", ondelete="CASCADE"), index=True),  # null = whole account
+    Column("resource", Text, nullable=False),
+    Column("scope", String(200), nullable=False),
+    Column("redirect_host", String(255)),
+    Column("refresh_hash", String(64), unique=True),
+    Column("prev_refresh_hash", String(64), index=True),
+    Column("rotated_at", Float),
+    Column("refresh_expires_at", Float, nullable=False),
+    Column("created_at", Float, nullable=False),
+    Column("last_used_at", Float),
+    Column("revoked_at", Float),
+)
+
+oauth_access_tokens = Table(
+    "oauth_access_tokens", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("grant_id", BigInteger, ForeignKey("oauth_grants.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("expires_at", Float, nullable=False),
+)

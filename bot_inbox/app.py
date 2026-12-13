@@ -20,6 +20,9 @@ from .config import Settings, forwarded_allow_ips
 from .db import Database
 from .mailer import Mailer
 from .mcp_server import build_mcp
+from .oauth import OAuth
+from .oauth_routes import build_oauth_router
+from .owner_mcp import build_owner_mcp
 from .service import Inbox, InboxError, NotFound, TooMany
 from .waker import Waker
 
@@ -29,21 +32,53 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 
 
-class BearerGate:
-    """Reject /mcp requests that don't carry a valid bot token, before the MCP layer sees them."""
+def _bearer(scope) -> str:
+    headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+    auth = headers.get("authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
 
-    def __init__(self, app, get_inbox):
-        self.app, self.get_inbox = app, get_inbox
+
+async def _unauthorized(scope, receive, send, oauth: OAuth, which: str, token: str, message: str) -> None:
+    """401 with a pointer to the resource metadata, so hosts can start the OAuth sign-in (RFC 9728)."""
+    challenge = oauth.challenge(which, "invalid_token" if token else None,
+                                "the access token is invalid or expired" if token else None)
+    await JSONResponse({"error": "invalid_token" if token else "unauthorized", "error_description": message},
+                       status_code=401, headers={"WWW-Authenticate": challenge})(scope, receive, send)
+
+
+class BearerGate:
+    """Reject /mcp requests that don't carry a valid bot token (bib_... or an OAuth token for one bot)."""
+
+    def __init__(self, app, get_inbox, get_oauth):
+        self.app, self.get_inbox, self.get_oauth = app, get_inbox, get_oauth
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-            auth = headers.get("authorization", "")
-            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            token = _bearer(scope)
             if not await self.get_inbox().auth_bot(token):
-                resp = JSONResponse({"error": "missing or invalid bot token"}, status_code=401,
-                                    headers={"WWW-Authenticate": "Bearer"})
-                await resp(scope, receive, send)
+                await _unauthorized(scope, receive, send, self.get_oauth(), "bot", token,
+                                    "missing or invalid bot token")
+                return
+        await self.app(scope, receive, send)
+
+
+class OwnerGate:
+    """/mcp/owner takes an OAuth token issued for it, or a personal API token (bip_...)."""
+
+    def __init__(self, app, get_accounts, get_oauth):
+        self.app, self.get_accounts, self.get_oauth = app, get_accounts, get_oauth
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            token = _bearer(scope)
+            user = None
+            if token.startswith("bat_"):
+                user = await self.get_oauth().owner_for_token(token)
+            elif token.startswith("bip_"):
+                user = await self.get_accounts().api_token_user(token)
+            if not user:
+                await _unauthorized(scope, receive, send, self.get_oauth(), "owner", token,
+                                    "sign in to Bot Inbox to use this server")
                 return
         await self.app(scope, receive, send)
 
@@ -55,8 +90,9 @@ class McpSlash:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope.get("path") == "/mcp":
-            scope = dict(scope, path="/mcp/", raw_path=b"/mcp/")
+        if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/owner"):
+            path = scope["path"] + "/"
+            scope = dict(scope, path=path, raw_path=path.encode())
         await self.app(scope, receive, send)
 
 
@@ -121,13 +157,21 @@ def create_app(settings: Settings | None = None, *, run_waker: bool | None = Non
     def get_http() -> httpx.AsyncClient:
         return state["http"]
 
+    def get_oauth() -> OAuth:
+        return state["oauth"]
+
     mcp = build_mcp(get_inbox, get_http)
+    owner_mcp = build_owner_mcp(get_inbox, get_accounts, get_oauth, settings)
     public_host = urlsplit(settings.public_url).netloc
     allowed = settings.allowed_hosts + [public_host, "127.0.0.1:*", "localhost:*", "[::1]:*", "127.0.0.1", "localhost"]
-    mcp_app = mcp.streamable_http_app(
-        streamable_http_path="/", stateless_http=True, json_response=True,
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=allowed,
-                                                     allowed_origins=[]))
+    def http_app(server):
+        return server.streamable_http_app(
+            streamable_http_path="/", stateless_http=True, json_response=True,
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=allowed,
+                                                         allowed_origins=[]))
+
+    mcp_app = http_app(mcp)
+    owner_app = http_app(owner_mcp)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -137,12 +181,12 @@ def create_app(settings: Settings | None = None, *, run_waker: bool | None = Non
         mailer = Mailer(settings)
         inbox = Inbox(db, cache, settings)
         state.update(db=db, cache=cache, http=client, mailer=mailer, inbox=inbox,
-                     accounts=Accounts(db, cache, settings, mailer))
+                     accounts=Accounts(db, cache, settings, mailer), oauth=OAuth(db, cache, settings, get_http))
         waker = Waker(inbox, settings, client)
         state["waker"] = waker
         stop = asyncio.Event()
         task = asyncio.create_task(waker.run_forever(stop)) if run_waker else None
-        async with mcp.session_manager.run():
+        async with mcp.session_manager.run(), owner_mcp.session_manager.run():
             yield
         stop.set()
         if task:
@@ -187,15 +231,18 @@ def create_app(settings: Settings | None = None, *, run_waker: bool | None = Non
             out.update(ok=False, redis="down")
         return JSONResponse(out, status_code=200 if out["ok"] else 503)
 
-    app.include_router(build_api(get_inbox, get_accounts, settings))
-    app.mount("/mcp", BearerGate(mcp_app, get_inbox))
+    app.include_router(build_api(get_inbox, get_accounts, settings, get_oauth))
+    app.include_router(build_oauth_router(get_oauth))
+    # /mcp/owner first: a mount at /mcp would otherwise take it.
+    app.mount("/mcp/owner", OwnerGate(owner_app, get_accounts, get_oauth))
+    app.mount("/mcp", BearerGate(mcp_app, get_inbox, get_oauth))
 
     # --- the web console (a built Vue app). Unknown paths fall back to index.html for client-side routes.
     static_dir = os.path.abspath(settings.static_dir)
 
     @app.get("/{path:path}", include_in_schema=False)
     async def spa(path: str):
-        if path.startswith(("api/", "mcp")):
+        if path.startswith(("api/", "mcp", "oauth/", ".well-known/")):
             return JSONResponse({"detail": "not found"}, status_code=404)
         index = os.path.join(static_dir, "index.html")
         if path:

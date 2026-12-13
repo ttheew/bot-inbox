@@ -35,6 +35,11 @@ class Cache:
     async def set_json(self, key: str, value: Any, ttl: int) -> None:
         await self.r.set(self.p + key, json.dumps(value, default=str), ex=ttl)
 
+    async def pop_json(self, key: str) -> Any:
+        """Read and delete in one step, so a one-time value (an OAuth code) can be used only once."""
+        v = await self.r.getdel(self.p + key)
+        return json.loads(v) if v is not None else None
+
     async def delete(self, *keys: str) -> None:
         if keys:
             await self.r.delete(*[self.p + k for k in keys])

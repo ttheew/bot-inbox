@@ -112,6 +112,16 @@ class Settings:
     event_min_ttl_seconds: int = 300
     event_max_ttl_seconds: int = 7 * 86400
 
+    # --- OAuth sign-in for MCP hosts (Claude, ChatGPT and others add one link; see docs/adding-bots.md)
+    oauth_access_ttl_seconds: int = field(default_factory=lambda: _int("OAUTH_ACCESS_TTL_SECONDS", 3600))
+    oauth_refresh_days: float = field(default_factory=lambda: _float("OAUTH_REFRESH_DAYS", 60))
+    oauth_code_ttl_seconds: int = 600
+    oauth_request_ttl_seconds: int = 1800
+    oauth_registrations_per_ip_hour: int = field(default_factory=lambda: _int("LIMIT_OAUTH_REGISTRATIONS_PER_IP_HOUR", 30))
+    # Client ID Metadata Documents are always accepted; advertising them makes hosts prefer them over registration.
+    oauth_advertise_cimd: bool = field(default_factory=lambda: _bool("OAUTH_ADVERTISE_CIMD", False))
+    owner_mcp_calls_per_hour: int = field(default_factory=lambda: _int("LIMIT_OWNER_MCP_CALLS_PER_HOUR", 1200))
+
     # --- limits and task defaults
     body_max_bytes: int = 16 * 1024
     notes_max_bytes: int = 8 * 1024
@@ -133,6 +143,18 @@ class Settings:
     wait_max_seconds: int = field(default_factory=lambda: _int("WAIT_MAX_SECONDS", 50))
     waits_per_bot_hour: int = field(default_factory=lambda: _int("LIMIT_WAITS_PER_BOT_HOUR", 600))
     auth_cache_seconds: int = 60
+
+    @property
+    def issuer(self) -> str:
+        return self.public_url
+
+    @property
+    def owner_resource(self) -> str:
+        return self.public_url + "/mcp/owner"
+
+    @property
+    def bot_resource(self) -> str:
+        return self.public_url + "/mcp"
 
     def check(self) -> None:
         if len(self.secret_key) < 32:

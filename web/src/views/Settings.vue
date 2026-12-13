@@ -7,11 +7,13 @@ import PageHeader from '../components/PageHeader.vue'
 import Notice from '../components/Notice.vue'
 import SecretOnce from '../components/SecretOnce.vue'
 import PasswordInput from '../components/PasswordInput.vue'
+import CopyButton from '../components/CopyButton.vue'
 
 const router = useRouter()
 const profile = ref({ display_name: store.user.display_name || '', notify_url: store.user.notify_url || '' })
 const notifySecret = ref('')
 const tokens = ref([])
+const apps = ref([])
 const newToken = ref(null)
 const tokenName = ref('')
 const pw = ref({ current: '', new: '' })
@@ -24,7 +26,10 @@ const THEMES = [
   { k: 'dark', icon: 'moon', label: 'Dark', desc: 'Always dark.' },
 ]
 
-async function load() { tokens.value = await get('/tokens') }
+async function load() {
+  tokens.value = await get('/tokens')
+  apps.value = await get('/oauth/apps').catch(() => [])
+}
 onMounted(() => load().catch((e) => (error.value = e.message)))
 async function run(fn, msg) {
   error.value = ''
@@ -39,6 +44,7 @@ const saveProfile = () => run(async () => {
 const showSecret = () => run(async () => { notifySecret.value = (await get('/me/notify-secret')).notify_secret || '' })
 const makeToken = () => run(async () => { newToken.value = await post('/tokens', { name: tokenName.value }); tokenName.value = ''; await load() })
 const revoke = (t) => confirm(`Revoke the token “${t.name}”? Scripts using it stop working.`) && run(async () => { await del(`/tokens/${t.id}`); await load() }, 'Token revoked.')
+const disconnect = (a) => confirm(`Disconnect ${a.client_name}? It loses access right away.`) && run(async () => { await del(`/oauth/apps/${a.id}`); await load() }, 'App disconnected.')
 const changePw = () => run(async () => { await post('/auth/password', pw.value); pw.value = { current: '', new: '' } }, 'Password changed. Other sessions were signed out.')
 const resend = () => run(() => post('/auth/resend-verification'), 'Sent. Check your inbox.')
 const logoutAll = () => run(() => post('/auth/logout-all'), 'Every other session is signed out.')
@@ -89,6 +95,28 @@ const deleteAccount = () => confirm('Delete your account, all your bots, teams a
           </div>
         </fieldset>
       </div>
+    </section>
+
+    <section class="card" aria-labelledby="ca">
+      <div class="card-head"><div><h2 id="ca">Connected apps</h2>
+        <p>Add this one link as a custom connector in Claude, ChatGPT or Claude Code. The app asks you to sign in here and approve it, then it can manage your whole inbox.</p></div></div>
+      <div class="card-body">
+        <div v-if="store.config && store.config.owner_mcp_url" class="row">
+          <code class="grow">{{ store.config.owner_mcp_url }}</code>
+          <CopyButton :value="store.config.owner_mcp_url" small />
+        </div>
+      </div>
+      <div v-if="apps.length" class="table-wrap">
+        <table class="stack-sm">
+          <thead><tr><th>App</th><th>Access</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody><tr v-for="a in apps" :key="a.id">
+            <td data-label="App">{{ a.client_name || 'Unnamed app' }}<span class="small faint"> · {{ a.client_host || a.redirect_host }}</span></td>
+            <td data-label="Access">{{ a.target === 'bot' ? 'Acts as ' + a.bot : 'Your whole inbox' }}</td>
+            <td class="small faint num" data-label="Last used">{{ a.last_used_at ? when(a.last_used_at) : 'Not yet' }}</td>
+            <td class="actions"><button class="link-btn danger small" @click="disconnect(a)">Disconnect</button></td></tr></tbody>
+        </table>
+      </div>
+      <div v-else class="card-body"><p class="hint mt-0">No apps are connected yet.</p></div>
     </section>
 
     <section class="card" aria-labelledby="tk">

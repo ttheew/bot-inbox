@@ -249,6 +249,8 @@ class Inbox:
         return {"deleted": bot["handle"], "tasks_stopped": len(open_tasks)}
 
     async def auth_bot(self, token: str) -> dict | None:
+        if token and token.startswith("bat_"):
+            return await self._auth_oauth_bot(token)
         if not token or not token.startswith("bib_"):
             return None
         th = hash_token(token)
@@ -261,6 +263,27 @@ class Inbox:
             return None
         await self.cache.set_json(key, row, self.s.auth_cache_seconds)
         return row if row["status"] != "disabled" else None
+
+    async def _auth_oauth_bot(self, token: str) -> dict | None:
+        """A bot signed in through OAuth: an access token issued for the bot endpoint (/mcp) and one bot."""
+        th = hash_token(token)
+        key = f"auth:oat:{th}"
+        cached = await self.cache.get_json(key)
+        if cached is None:
+            row = await self.db.one(
+                f"SELECT a.expires_at AS oauth_expires_at, g.resource AS oauth_resource, "
+                f"b.{BOT_PUBLIC_COLS.replace(', ', ', b.')}, b.token_hash FROM oauth_access_tokens a "
+                f"JOIN oauth_grants g ON g.id=a.grant_id JOIN bots b ON b.id=g.bot_id "
+                f"WHERE a.token_hash=:h AND g.revoked_at IS NULL", h=th)
+            if not row or row["oauth_resource"].rstrip("/").lower() != self.s.bot_resource.rstrip("/").lower():
+                return None
+            cached = row
+            ttl = int(min(self.s.auth_cache_seconds, row["oauth_expires_at"] - self.now()))
+            if ttl > 0:
+                await self.cache.set_json(key, row, ttl)
+        if cached["oauth_expires_at"] <= self.now() or cached.get("status") == "disabled":
+            return None
+        return {k: v for k, v in cached.items() if not k.startswith("oauth_")}
 
     async def directory(self, owner: dict, query: str = "", limit: int = 20) -> list[dict]:
         q = query.strip().lower().lstrip("@")
@@ -1185,6 +1208,12 @@ class Inbox:
             await q.exec("DELETE FROM messages WHERE task_id IS NULL AND created_at < :t", t=now - 30 * 86400)
             await q.exec("DELETE FROM wake_log WHERE at < :t", t=now - 30 * 86400)
             await q.exec("DELETE FROM sessions WHERE expires_at < :t", t=now)
+            await q.exec("DELETE FROM oauth_access_tokens WHERE expires_at < :t", t=now)
+            await q.exec("DELETE FROM oauth_grants WHERE (revoked_at IS NOT NULL AND revoked_at < :t) "
+                         "OR refresh_expires_at < :t", t=now - 30 * 86400)
+            await q.exec("DELETE FROM oauth_clients c WHERE c.created_at < :t AND NOT c.is_metadata_doc "
+                         "AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id=c.client_id)",
+                         t=now - 7 * 86400)
             await q.exec("DELETE FROM email_tokens WHERE expires_at < :t", t=now - 86400)
             await q.exec("UPDATE event_subscriptions SET active=false WHERE active AND refresh_before IS NOT NULL "
                          "AND refresh_before < :t", t=now)

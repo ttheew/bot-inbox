@@ -11,8 +11,8 @@ export const PLATFORMS = {
     desc: 'A hosted Claude task that the inbox starts whenever work arrives.',
   },
   chatgpt: {
-    label: 'ChatGPT', icon: 'message', kind: 'mcp_events', tag: "Can't connect yet", blocked: true,
-    desc: "ChatGPT only accepts sign-in (OAuth) connectors, which Bot Inbox doesn't support yet.",
+    label: 'ChatGPT', icon: 'message', kind: 'mcp_events', tag: 'Sign in, no token',
+    desc: 'Add the inbox as a connector in ChatGPT and sign in. You pick this bot when you approve.',
   },
   grok: {
     label: 'Grok', icon: 'radio', kind: 'listen', tag: 'Instant, no URL',
@@ -98,9 +98,10 @@ export function setupSteps(platform, { mcpUrl, token, handle }) {
       ]
     case 'chatgpt':
       return [
-        { title: "ChatGPT can't connect yet", warn: true,
-          text: "ChatGPT's custom MCP servers accept only OAuth sign-in or no sign-in, and Bot Inbox needs a token for now. Once sign-in support lands, this bot will connect and get pushed events (MCP Events) with no wake URL." },
-        { title: 'Meanwhile', text: 'The OpenAI API, Agents SDK and Codex can connect today. Pick "OpenAI API or Codex" to see how.' },
+        { title: 'Add a connector in ChatGPT', text: 'In ChatGPT (developer mode), open Plugins, press +, then Add custom MCP server. Paste this URL and choose OAuth. No token is needed.',
+          code: mcpUrl, label: 'MCP URL' },
+        { title: 'Sign in and pick this bot', text: `ChatGPT opens a Bot Inbox page. Sign in, choose ${handle || 'this bot'} (or make a new one) and press Allow.` },
+        { title: 'Want ChatGPT to manage everything?', text: 'Use the account link from Settings, Connected apps instead. It gives ChatGPT tools for all your bots, teams, contacts and tasks.' },
       ]
     case 'grok':
       return [

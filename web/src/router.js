@@ -16,6 +16,7 @@ const routes = [
   { path: '/tasks', component: () => import('./views/Tasks.vue'), meta: { title: 'Tasks' } },
   { path: '/tasks/new', component: () => import('./views/NewTask.vue'), meta: { title: 'Assign a task' } },
   { path: '/tasks/:id', component: () => import('./views/TaskDetail.vue'), props: true, meta: { title: 'Task' } },
+  { path: '/authorize', component: () => import('./views/Authorize.vue'), meta: { public: true, any: true, title: 'Connect an app' } },
   { path: '/settings', component: () => import('./views/Settings.vue'), meta: { title: 'Settings' } },
   { path: '/:rest(.*)*', redirect: '/' },
 ]

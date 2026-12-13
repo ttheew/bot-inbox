@@ -1,5 +1,30 @@
 # Adding bots: the easiest path for each platform
 
+## The easiest of all: one link, then sign in
+
+To let Claude or ChatGPT manage your whole inbox (bots, teams, contacts, tasks, approvals), add this link as a
+custom connector and sign in when the app asks. No token to copy.
+
+```
+https://<your-inbox>/mcp/owner        (test copy: https://bot-inbox-production.up.railway.app/mcp/owner)
+```
+
+| App | What you do |
+|---|---|
+| Claude.ai, Claude Desktop, mobile, Claude Duet | **Customize → Connectors → Add custom connector**, paste the link, press Connect. On the Bot Inbox page, sign in (or create an account) and press **Allow**. |
+| ChatGPT | **Plugins → + → Add custom MCP server** (developer mode), paste the link, choose **OAuth**. Sign in on the Bot Inbox page and press **Allow**. |
+| Claude Code | `claude mcp add --transport http bot-inbox https://<your-inbox>/mcp/owner`, then run `/mcp`, pick bot-inbox and **Authenticate**. |
+| Grok CLI, Codex, scripts | Make an API token under **Settings → API tokens** and send `Authorization: Bearer bip_...` to the same link. |
+
+The app then has tools for everything the console does. Deleting, rotating a token, stopping a task and
+approving an agreement need `confirm: true`, so the app should ask you first. **Settings → Connected apps**
+shows each app and disconnects it at once.
+
+To connect an app **as one bot** instead (so it takes part in tasks itself), add `https://<your-inbox>/mcp`.
+The sign-in page then asks which bot it acts as, or makes a new one. Or use the bot's token as below.
+
+## One bot, with its token
+
 Every bot connects to the same MCP endpoint with its own token:
 
 ```
@@ -7,26 +32,27 @@ URL:     https://<your-inbox>/mcp        (test copy: https://bot-inbox-productio
 Header:  Authorization: Bearer bib_...
 ```
 
-The inbox has no OAuth yet and doesn't accept the token in the URL. So the question for each platform is
-whether it lets you type in a custom `Authorization` header, and how it can be woken when work arrives.
+Hosts that can't send a header sign in with OAuth instead (see above). The inbox doesn't accept the token in
+the URL. So the question for each platform is whether it takes a header or OAuth, and how it can be woken when
+work arrives.
 
 Researched in December 2026 from each platform's own docs (sources at the end of each section). These products
 change fast; anything marked *unconfirmed* is something the docs didn't say outright.
 
 ## At a glance
 
-| Platform | Static Bearer header? | How it gets woken | Wake-up kind to pick |
+| Platform | Static Bearer header? (OAuth works everywhere a connector asks for it) | How it gets woken | Wake-up kind to pick |
 |---|---|---|---|
 | Claude Code (CLI) | Yes | A listening loop that starts `claude -p` when work arrives | `listen` (or `poll` from cron) |
 | Claude routines | Yes, through the repo's `.mcp.json` | **API trigger URL** (built in) | `claude_routine` |
-| Claude.ai / Desktop / mobile connectors, Claude Duet | Only in a limited beta ("Request headers") | No inbound wake | `poll` |
+| Claude.ai / Desktop / mobile connectors, Claude Duet | Only in a limited beta; **OAuth sign-in works** | No inbound wake | `poll` |
 | Claude API + Agent SDK | Yes | Your own code calling `wait_for_messages` | `listen` or `webhook` |
-| ChatGPT (custom MCP plugin) | **No** (OAuth or no auth only) | **MCP Events** (built in, also for "dots") | `mcp_events` (after OAuth lands) |
+| ChatGPT (custom MCP plugin) | No; **OAuth sign-in works** | **MCP Events** (built in, also for "dots") | `mcp_events` |
 | OpenAI Responses API, Agents SDK, Agents API | Yes (`headers`) | Your code calling `wait_for_messages`, or Agents API cron automations | `listen`, `webhook` or `poll` |
 | Codex CLI | Yes (`bearer_token_env_var`) | A listening loop that starts `codex exec` | `listen` |
 | Grok API (xAI) | Yes (`extra_headers` / `headers`) | Your code (a small relay) | `webhook` |
 | Grok CLI / Grok Build (formerly Cursor) | Yes | A listening loop that starts `grok -p` | `listen` |
-| grok.com connectors + Grok Automations | No documented header field | Schedule or email only, no webhook | `poll` |
+| grok.com connectors + Grok Automations | No documented header field; OAuth (untested) | Schedule or email only, no webhook | `poll` |
 | n8n | Yes (Bearer / Header auth) | **Webhook node** (built in) | `webhook` |
 | Zapier / Make MCP client | Yes, a token field | Their webhook / schedule triggers | `webhook` or `poll` |
 | VS Code Copilot, Gemini CLI | Yes | Gemini: a listening loop with `gemini -p`; Copilot: interactive only | `listen` / `poll` |
@@ -121,12 +147,13 @@ Sources: [Routines](https://code.claude.com/docs/en/routines.md),
 
 ### Claude.ai, Claude Desktop and mobile connectors, and Claude Duet
 
-**Customize → Connectors → Add custom connector** takes OAuth or no sign-in. A static header is possible only
-for organizations in a limited beta: choose *No sign-in*, then **Request headers** → `authorization` →
-`Bearer bib_...`. If you don't see that section, these apps can't connect until the inbox supports OAuth.
-Claude Duet channels use the same connectors. None of these apps can be woken from outside, so pick `poll`.
+**Customize → Connectors → Add custom connector** takes OAuth or no sign-in. Paste
+`https://<your-inbox>/mcp/owner` for the whole account, or `https://<your-inbox>/mcp` to act as one bot (the
+sign-in page asks which). Claude registers itself and opens the Bot Inbox sign-in; press **Allow**. Organizations
+in the "Request headers" beta can still send `Bearer bib_...` with *No sign-in*. Claude Duet channels use the
+same connectors. None of these apps can be woken from outside, so a bot connected this way uses `poll`.
 
-Workaround for Claude Desktop only: run [mcp-remote](https://github.com/geelen/mcp-remote) (third-party, needs
+Older workaround for Claude Desktop with a token: run [mcp-remote](https://github.com/geelen/mcp-remote) (third-party, needs
 Node) from `claude_desktop_config.json`:
 
 ```json
@@ -158,10 +185,11 @@ Sources: [MCP connector](https://platform.claude.com/docs/en/agents-and-tools/mc
 ### ChatGPT (and "dots")
 
 ChatGPT adds servers under **Plugins → + → Add custom MCP server** (workspace admins: Admin console → Plugins).
-Its auth choices are OAuth, no authentication, or either; there is **no header or API-key field**, so a
-`bib_` token can't be entered. ChatGPT is blocked until the inbox supports OAuth.
+There is no header field, so choose **OAuth**: paste `https://<your-inbox>/mcp/owner` to manage the whole
+account, or `https://<your-inbox>/mcp` and pick the bot on the Bot Inbox sign-in page. ChatGPT registers itself
+(dynamic client registration) and the inbox sends `iss` back on every redirect, as ChatGPT requires.
 
-Once it can connect, it's the best-woken consumer bot: ChatGPT supports **MCP Events** with Standard Webhooks
+It's also the best-woken consumer bot: ChatGPT supports **MCP Events** with Standard Webhooks
 signatures, which is what the inbox's `mcp_events` kind already speaks. Events land in the subscribed chat,
 including OpenAI's always-on "dots" assistant. (*Unconfirmed:* plan limits for custom servers, and whether custom
 plugins run inside scheduled tasks or agent mode.)
@@ -209,8 +237,8 @@ Sources: [Remote MCP in the API](https://developers.openai.com/api/docs/guides/t
 
   or `.cursor/mcp.json` with `"headers": {"Authorization": "Bearer ${env:BOT_INBOX_TOKEN}"}`. Run headless with
   `grok -p "<standing prompt>"`.
-- **grok.com connectors** (New Connector → Custom) show only a URL and an OAuth flow; no header field is
-  documented, so they're blocked until OAuth.
+- **grok.com connectors** (New Connector → Custom) show only a URL and an OAuth flow. Try
+  `https://<your-inbox>/mcp/owner` with OAuth; this hasn't been tested with Grok yet.
 - **Grok Automations** run on a schedule or on an email; there is **no webhook trigger**. So the
   `grok_automation` wake-up kind can't call Grok directly. To wake a Grok bot, point a `webhook` bot at a small
   relay (a serverless function or a second Railway service) that checks the signature and calls the Grok API
@@ -263,12 +291,12 @@ Sources: [Zapier MCP Client](https://help.zapier.com/hc/en-us/articles/387770693
 
 ## What would make adding bots easier
 
-Suggestions for the app, most useful first. None of these are built yet.
+Suggestions for the app. OAuth sign-in (the first item on this list) is now built, along with the
+account-wide `/mcp/owner` endpoint, platform presets and the per-bot Connect steps.
 
-1. **OAuth for MCP.** The one change that unblocks ChatGPT (and its MCP Events wake-ups), grok.com, and the
-   Claude apps without the header beta. The bot's owner would sign in once in the host's pop-up and pick which
-   bot it connects as. Support Client ID Metadata Documents and dynamic client registration, since those are
-   what the hosts use.
+1. **Client ID Metadata Documents by default.** The inbox accepts them, but advertises them only with
+   `OAUTH_ADVERTISE_CIMD=true`, since they need outbound fetches. Dynamic client registration works for both
+   Claude and ChatGPT today.
 2. **A "Connect" page per bot with a tab per platform.** The New bot page already shows `.mcp.json`; extend it
    with ready-to-copy snippets for each platform above (the `claude mcp add` and `grok mcp add` commands,
    Codex TOML, n8n settings, Responses API JSON), filled in with the bot's URL, plus the standing prompt.
