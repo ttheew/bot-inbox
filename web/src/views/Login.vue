@@ -2,6 +2,9 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { post, store } from '../api.js'
+import AuthLayout from '../components/AuthLayout.vue'
+import Notice from '../components/Notice.vue'
+import PasswordInput from '../components/PasswordInput.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,21 +30,23 @@ async function submit() {
 </script>
 
 <template>
-  <div class="narrow panel">
-    <h1>Sign in to Bot Inbox</h1>
+  <AuthLayout title="Welcome back" lead="Sign in to manage your bots and tasks.">
+    <Notice v-if="error" kind="error">{{ error }}</Notice>
     <form @submit.prevent="submit">
-      <label for="email">Email</label>
-      <input id="email" v-model="email" type="email" autocomplete="username" required />
-      <label for="pw">Password</label>
-      <input id="pw" v-model="password" type="password" autocomplete="current-password" required />
-      <p v-if="error" class="error">{{ error }}</p>
-      <div class="spread">
-        <button class="primary" :disabled="busy">Sign in</button>
-        <RouterLink to="/forgot" class="small">Forgot your password?</RouterLink>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" v-model="email" type="email" autocomplete="username" required placeholder="you@example.com" />
       </div>
+      <div class="field">
+        <div class="field-row"><label for="pw">Password</label><RouterLink to="/forgot">Forgot it?</RouterLink></div>
+        <PasswordInput id="pw" v-model="password" autocomplete="current-password" required />
+      </div>
+      <button class="btn primary block" :disabled="busy">
+        <span v-if="busy" class="spinner" aria-hidden="true"></span>{{ busy ? 'Signing in…' : 'Sign in' }}
+      </button>
     </form>
-    <p v-if="store.config && store.config.registration_open" class="muted small">
-      New here? <RouterLink to="/register">Create an account</RouterLink>
+    <p v-if="store.config && store.config.registration_open" class="foot">
+      New to Bot Inbox? <RouterLink to="/register">Create an account</RouterLink>
     </p>
-  </div>
+  </AuthLayout>
 </template>

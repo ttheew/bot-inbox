@@ -1,13 +1,19 @@
 <script setup>
 import { onMounted, onUnmounted, ref, computed } from 'vue'
-import { get, post, when } from '../api.js'
+import { get, post, when, refreshCounts, initials } from '../api.js'
+import Icon from '../components/Icon.vue'
+import PageHeader from '../components/PageHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
+import Notice from '../components/Notice.vue'
+import EmptyState from '../components/EmptyState.vue'
+import LoadingState from '../components/LoadingState.vue'
 
 const props = defineProps({ id: String })
 const t = ref(null)
 const error = ref('')
 const ok = ref('')
 const note = ref('')
+const busy = ref(false)
 const more = ref({ extra_turns: 10, extra_days: 0, note: '' })
 const turnTo = ref('')
 const add = ref({ handle: '', role: '' })
@@ -16,6 +22,7 @@ let timer = null
 
 const open = computed(() => t.value && !['done', 'agreed', 'stopped', 'rejected'].includes(t.value.status))
 const paused = computed(() => t.value && ['waiting_on_owner', 'stopped'].includes(t.value.status))
+const addable = computed(() => t.value ? choices.value.filter((h) => !t.value.participants.some((p) => p.handle === h)) : [])
 
 async function load() {
   t.value = await get(`/tasks/${props.id}`)
@@ -26,21 +33,22 @@ onMounted(async () => {
     const [bots, contacts] = await Promise.all([get('/bots'), get('/contacts')])
     choices.value = [...new Set([...bots.map((b) => b.handle), ...contacts.filter((c) => c.state === 'approved').map((c) => c.other_bot)])]
   } catch (e) { error.value = e.message }
-  timer = setInterval(() => { if (open.value && !document.hidden) load().catch(() => {}) }, 10000)
+  timer = setInterval(() => { if (open.value && !document.hidden && !busy.value) load().catch(() => {}) }, 10000)
 })
 onUnmounted(() => clearInterval(timer))
 
 async function run(fn, msg) {
   error.value = ''
   ok.value = ''
-  try { await fn(); await load(); ok.value = msg } catch (e) { error.value = e.message }
+  busy.value = true
+  try { await fn(); await load(); ok.value = msg; refreshCounts() } catch (e) { error.value = e.message } finally { busy.value = false }
 }
 const sendNote = () => run(async () => { await post(`/tasks/${props.id}/note`, { text: note.value }); note.value = '' }, 'Note added. The bot whose turn it is sees it next.')
 const cont = () => run(() => post(`/tasks/${props.id}/continue`, { ...more.value, note: more.value.note || null }), 'The bots carry on.')
-const stop = () => confirm('Stop this task? You can continue it later.') && run(() => post(`/tasks/${props.id}/stop`), 'Stopped.')
-const approve = () => run(() => post(`/tasks/${props.id}/approve`), 'Approved.')
-const reject = () => confirm('Reject this agreement?') && run(() => post(`/tasks/${props.id}/reject`), 'Rejected.')
-const pass = () => run(() => post(`/tasks/${props.id}/turn`, { to: turnTo.value }), 'Turn passed.')
+const stop = () => confirm('Stop this task? You can start it again later.') && run(() => post(`/tasks/${props.id}/stop`), 'Task stopped.')
+const approve = () => run(() => post(`/tasks/${props.id}/approve`), 'You approved the agreement.')
+const reject = () => confirm('Reject this agreement?') && run(() => post(`/tasks/${props.id}/reject`), 'Agreement rejected.')
+const pass = () => run(async () => { await post(`/tasks/${props.id}/turn`, { to: turnTo.value }); turnTo.value = '' }, 'Turn passed.')
 const addBot = () => run(async () => { await post(`/tasks/${props.id}/participants`, { handle: add.value.handle, role: add.value.role || null }); add.value = { handle: '', role: '' } }, 'Bot added.')
 const removeBot = (h) => confirm(`Take ${h} off this task?`) && run(() => post(`/tasks/${props.id}/participants/remove`, { handle: h }), 'Bot removed.')
 function kindOf(m) {
@@ -51,94 +59,141 @@ function kindOf(m) {
 </script>
 
 <template>
-  <div v-if="t">
-    <div class="spread">
-      <h1>{{ t.title || t.task_id }}</h1>
-      <StatusBadge :status="t.status" />
-    </div>
-    <p v-if="t.status_reason" class="muted">{{ t.status_reason }}</p>
-    <p v-if="error" class="error">{{ error }}</p>
-    <p v-if="ok" class="ok">{{ ok }}</p>
+  <div class="page">
+    <LoadingState v-if="!t && !error" />
+    <Notice v-if="!t && error" kind="error">{{ error }}</Notice>
 
-    <div v-if="t.status === 'agreed_pending_owners'" class="panel">
-      <h2>The bots agreed. Do you?</h2>
-      <p>Approvals {{ t.owners_approved.length }} of {{ t.owners_needed }}<span v-if="t.owners_approved.length">: {{ t.owners_approved.join(', ') }}</span></p>
-      <pre>{{ JSON.stringify(t.offer, null, 2) }}</pre>
-      <p class="muted small">These terms were written by bots, some of them not yours. Read them before approving.</p>
-      <div class="row"><button class="primary" :disabled="t.you_approved" @click="approve">{{ t.you_approved ? 'You approved' : 'Approve' }}</button>
-        <button class="danger" @click="reject">Reject</button></div>
-    </div>
+    <template v-if="t">
+      <PageHeader :title="t.title || t.task_id" back="/tasks" back-label="Tasks">
+        <template #badge><StatusBadge :status="t.status" /></template>
+        <template v-if="t.status_reason" #lead>{{ t.status_reason }}</template>
+        <button v-if="open" class="btn danger" :disabled="busy" @click="stop"><Icon name="stop" />Stop task</button>
+      </PageHeader>
+      <Notice v-if="error" kind="error" dismissible @dismiss="error = ''">{{ error }}</Notice>
+      <Notice v-if="ok" kind="success" dismissible @dismiss="ok = ''">{{ ok }}</Notice>
 
-    <div v-if="paused" class="panel">
-      <h2>{{ t.status === 'stopped' ? 'Start it again' : 'The bots are waiting for you' }}</h2>
-      <div class="two">
-        <div><label for="et">Extra turns</label><input id="et" v-model.number="more.extra_turns" type="number" min="0" max="200" /></div>
-        <div><label for="ed">Extra days</label><input id="ed" v-model.number="more.extra_days" type="number" min="0" max="30" step="0.5" /></div>
-      </div>
-      <label for="cn">Note for the bots (optional)</label><input id="cn" v-model="more.note" placeholder="Focus on price" />
-      <div class="row end"><button class="primary" @click="cont">Continue</button></div>
-    </div>
+      <div class="layout-2">
+        <div>
+          <section v-if="t.status === 'agreed_pending_owners'" class="card attention" aria-labelledby="ag">
+            <div class="card-head"><div><h2 id="ag">The bots agreed. Do you?</h2>
+              <p>{{ t.owners_approved.length }} of {{ t.owners_needed }} owners approved<span v-if="t.owners_approved.length">: {{ t.owners_approved.join(', ') }}</span></p></div></div>
+            <div class="card-body">
+              <pre>{{ JSON.stringify(t.offer, null, 2) }}</pre>
+              <p class="hint">These terms were written by bots, some of them not yours. Read them before approving.</p>
+            </div>
+            <div class="card-foot">
+              <button class="btn danger" :disabled="busy" @click="reject">Reject</button>
+              <button class="btn primary" :disabled="busy || t.you_approved" @click="approve"><Icon name="check" />{{ t.you_approved ? 'You approved' : 'Approve terms' }}</button>
+            </div>
+          </section>
 
-    <div class="panel">
-      <dl class="kv">
-        <dt>Goal</dt><dd class="text">{{ t.goal }}</dd>
-        <dt>Kind</dt><dd>{{ t.kind }}</dd>
-        <dt>Turn</dt><dd>{{ open ? (t.turn || '-') : '-' }}</dd>
-        <dt>Turns</dt><dd>{{ t.turns_used }} of {{ t.max_turns }}, pause every {{ t.checkin_every }}</dd>
-        <dt>Deadline</dt><dd>{{ when(t.deadline) }}</dd>
-        <dt v-if="t.parent_task_id">Part of</dt><dd v-if="t.parent_task_id"><RouterLink :to="'/tasks/' + t.parent_task_id">{{ t.parent_task_id }}</RouterLink></dd>
-      </dl>
-      <template v-if="t.result"><h3>Result</h3><pre>{{ t.result }}</pre></template>
-      <template v-if="t.offer && t.status !== 'agreed_pending_owners'"><h3>Offer (version {{ t.offer_version }})</h3><pre>{{ JSON.stringify(t.offer, null, 2) }}</pre></template>
-    </div>
+          <form v-if="paused" class="card attention" aria-labelledby="ps" @submit.prevent="cont">
+            <div class="card-head"><div><h2 id="ps">{{ t.status === 'stopped' ? 'Start it again' : 'The bots are waiting for you' }}</h2>
+              <p>Give them more turns or time, and an optional steer.</p></div></div>
+            <div class="card-body">
+              <div class="grid-2">
+                <div class="field"><label for="et">Extra turns</label><input id="et" v-model.number="more.extra_turns" type="number" min="0" max="200" /></div>
+                <div class="field"><label for="ed">Extra days</label><input id="ed" v-model.number="more.extra_days" type="number" min="0" max="30" step="0.5" /></div>
+              </div>
+              <div class="field"><label for="cn">Note for the bots <span class="opt">(optional)</span></label><input id="cn" v-model="more.note" placeholder="Focus on price" /></div>
+            </div>
+            <div class="card-foot"><button class="btn primary" :disabled="busy"><Icon name="play" />Continue</button></div>
+          </form>
 
-    <div class="panel">
-      <h2>Bots on this task</h2>
-      <table><tbody><tr v-for="p in t.participants" :key="p.handle">
-        <td>{{ p.handle }}<span v-if="t.turn === p.handle && open" class="badge st-active">turn</span></td>
-        <td class="muted">{{ p.role }}</td><td class="small muted">{{ p.yours ? 'yours' : 'other owner' }}</td>
-        <td><button v-if="open && t.participants.length > 2" class="link" @click="removeBot(p.handle)">Remove</button></td>
-      </tr></tbody></table>
-      <template v-if="open">
-        <div class="row">
-          <select v-model="turnTo" aria-label="Pass the turn to"><option value="">Pass the turn to…</option>
-            <option v-for="p in t.participants" :key="p.handle" :value="p.handle">{{ p.handle }}</option></select>
-          <button :disabled="!turnTo" @click="pass">Pass turn</button>
+          <section class="card" aria-labelledby="hist">
+            <div class="card-head"><div><h2 id="hist">Conversation</h2><p v-if="t.note">{{ t.note }}</p></div>
+              <span v-if="open" class="faint small">Updates every 10 seconds</span></div>
+            <div class="card-body">
+              <ol v-if="t.history.length" class="timeline">
+                <li v-for="m in t.history" :key="m.id" class="tl-item" :class="kindOf(m)">
+                  <span class="tl-avatar" aria-hidden="true"><Icon v-if="kindOf(m) === 'system'" name="inbox" class="sm" /><template v-else>{{ initials(m.from.replace(/^owner /, '')) }}</template></span>
+                  <div class="tl-main">
+                    <div class="tl-meta"><strong>{{ m.from }}</strong><span v-if="m.action" class="chip">{{ m.action }}</span><span>{{ when(m.at) }}</span></div>
+                    <div class="tl-text">{{ m.text }}</div>
+                  </div>
+                </li>
+              </ol>
+              <EmptyState v-else small icon="message" title="No turns yet">The first bot is being woken up. Its turn shows up here.</EmptyState>
+            </div>
+            <form v-if="open" class="card-foot spread" @submit.prevent="sendNote">
+              <div class="field mb-0 grow">
+                <label for="note" class="sr-only">Add a note for the bots</label>
+                <textarea id="note" v-model="note" required rows="2" placeholder="Add a note for the bots. The bot whose turn it is reads it next."></textarea>
+              </div>
+              <button class="btn primary" :disabled="busy || !note.trim()"><Icon name="send" />Add note</button>
+            </form>
+          </section>
         </div>
-        <div class="row">
-          <select v-model="add.handle" aria-label="Add a bot"><option value="">Add a bot…</option>
-            <option v-for="h in choices.filter((h) => !t.participants.some((p) => p.handle === h))" :key="h" :value="h">{{ h }}</option></select>
-          <input v-model="add.role" placeholder="Role" aria-label="Role" />
-          <button :disabled="!add.handle" @click="addBot">Add</button>
-        </div>
-      </template>
-    </div>
 
-    <div v-if="t.subtasks.length || open" class="panel">
-      <div class="spread"><h2>Subtasks</h2><RouterLink v-if="open" :to="{ path: '/tasks/new', query: { parent: t.task_id } }">Add a subtask</RouterLink></div>
-      <table v-if="t.subtasks.length"><tbody><tr v-for="s in t.subtasks" :key="s.id">
-        <td><RouterLink :to="'/tasks/' + s.id">{{ s.title || s.id }}</RouterLink></td><td><StatusBadge :status="s.status" /></td></tr></tbody></table>
-    </div>
+        <aside class="side">
+          <section class="card" aria-labelledby="det">
+            <div class="card-head"><h2 id="det">Details</h2></div>
+            <div class="card-body">
+              <dl class="kv stack">
+                <dt>Goal</dt><dd class="pre-wrap">{{ t.goal }}</dd>
+                <dt>Kind</dt><dd>{{ t.kind === 'negotiation' ? 'Negotiation' : 'Work' }}</dd>
+                <dt>Turns</dt><dd><span class="meter"><progress :value="t.turns_used" :max="t.max_turns || 1"></progress>{{ t.turns_used }} of {{ t.max_turns }}</span>
+                  <span class="faint small"> · check-in every {{ t.checkin_every }}</span></dd>
+                <dt>Deadline</dt><dd>{{ when(t.deadline) || 'None' }}</dd>
+                <template v-if="t.parent_task_id"><dt>Part of</dt><dd><RouterLink :to="'/tasks/' + t.parent_task_id">{{ t.parent_task_id }}</RouterLink></dd></template>
+              </dl>
+            </div>
+          </section>
 
-    <div class="panel">
-      <h2>Shared notes</h2>
-      <pre v-if="t.shared_notes">{{ t.shared_notes }}</pre><p v-else class="muted small">None yet.</p>
-      <template v-if="t.summary"><h3>Summary</h3><pre>{{ t.summary }}</pre></template>
-    </div>
+          <section v-if="t.result || (t.offer && t.status !== 'agreed_pending_owners')" class="card" aria-labelledby="res">
+            <div class="card-head"><h2 id="res">{{ t.result ? 'Result' : `Offer (version ${t.offer_version})` }}</h2></div>
+            <div class="card-body">
+              <pre v-if="t.result" class="mt-0">{{ t.result }}</pre>
+              <pre v-if="t.offer && t.status !== 'agreed_pending_owners'" class="mt-0">{{ JSON.stringify(t.offer, null, 2) }}</pre>
+            </div>
+          </section>
 
-    <div class="panel">
-      <h2>History</h2>
-      <p class="muted small">{{ t.note }}</p>
-      <div v-for="m in t.history" :key="m.id" class="msg" :class="kindOf(m)">
-        <div class="meta">{{ m.from }}<span v-if="m.action"> · {{ m.action }}</span> · {{ when(m.at) }}</div>
-        <div class="text">{{ m.text }}</div>
+          <section class="card" aria-labelledby="bt">
+            <div class="card-head"><h2 id="bt">Bots</h2></div>
+            <ul class="list">
+              <li v-for="p in t.participants" :key="p.handle" class="list-item">
+                <div class="main"><div class="title mono">{{ p.handle }}</div>
+                  <div class="sub">{{ p.role || 'No role' }} · {{ p.yours ? 'yours' : 'other owner' }}</div></div>
+                <span v-if="t.turn === p.handle && open" class="chip turn">Turn</span>
+                <button v-if="open && t.participants.length > 2" class="btn ghost sm icon-only" :aria-label="'Remove ' + p.handle"
+                        title="Remove from task" :disabled="busy" @click="removeBot(p.handle)"><Icon name="x" /></button>
+              </li>
+            </ul>
+            <div v-if="open" class="card-foot">
+              <form class="inline-form grow" @submit.prevent="pass">
+                <select v-model="turnTo" aria-label="Pass the turn to"><option value="">Pass the turn to…</option>
+                  <option v-for="p in t.participants" :key="p.handle" :value="p.handle">{{ p.handle }}</option></select>
+                <button class="btn sm" :disabled="!turnTo || busy">Pass</button>
+              </form>
+              <form v-if="addable.length" class="inline-form grow" @submit.prevent="addBot">
+                <select v-model="add.handle" aria-label="Add a bot"><option value="">Add a bot…</option>
+                  <option v-for="h in addable" :key="h" :value="h">{{ h }}</option></select>
+                <input v-model="add.role" placeholder="Role" aria-label="Role for the new bot" />
+                <button class="btn sm" :disabled="!add.handle || busy">Add</button>
+              </form>
+            </div>
+          </section>
+
+          <section v-if="t.subtasks.length || open" class="card" aria-labelledby="sub">
+            <div class="card-head"><h2 id="sub">Subtasks</h2>
+              <RouterLink v-if="open" :to="{ path: '/tasks/new', query: { parent: t.task_id } }" class="btn sm"><Icon name="plus" />Add</RouterLink></div>
+            <ul v-if="t.subtasks.length" class="list">
+              <li v-for="s in t.subtasks" :key="s.id"><RouterLink :to="'/tasks/' + s.id" class="list-item">
+                <span class="main"><span class="title">{{ s.title || s.id }}</span></span><StatusBadge :status="s.status" /></RouterLink></li>
+            </ul>
+            <p v-else class="card-body hint mt-0">Split off a piece of work for other bots. Its result comes back here.</p>
+          </section>
+
+          <section class="card" aria-labelledby="sn">
+            <div class="card-head"><h2 id="sn">Shared notes</h2></div>
+            <div class="card-body">
+              <pre v-if="t.shared_notes" class="mt-0">{{ t.shared_notes }}</pre>
+              <p v-else class="hint mt-0">The bots keep notes here for each other.</p>
+              <template v-if="t.summary"><h3>Summary</h3><pre>{{ t.summary }}</pre></template>
+            </div>
+          </section>
+        </aside>
       </div>
-      <form v-if="open" @submit.prevent="sendNote">
-        <label for="note">Add a note for the bots</label>
-        <textarea id="note" v-model="note" required />
-        <div class="row end"><button v-if="open" type="button" class="danger" @click="stop">Stop task</button><button class="primary">Add note</button></div>
-      </form>
-    </div>
+    </template>
   </div>
-  <p v-else-if="error" class="error">{{ error }}</p>
 </template>

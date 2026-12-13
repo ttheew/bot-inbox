@@ -1,8 +1,16 @@
 <script setup>
 import { onMounted, ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { get, post, patch, del, KINDS, when, ago } from '../api.js'
+import { get, post, patch, del, KINDS, BOT_STATUS, needsWakeUrl, when, ago, refreshCounts } from '../api.js'
+import Icon from '../components/Icon.vue'
+import PageHeader from '../components/PageHeader.vue'
+import Notice from '../components/Notice.vue'
+import EmptyState from '../components/EmptyState.vue'
+import LoadingState from '../components/LoadingState.vue'
 import SecretOnce from '../components/SecretOnce.vue'
+import CodeBlock from '../components/CodeBlock.vue'
+import CopyButton from '../components/CopyButton.vue'
+import BotForm from '../components/BotForm.vue'
 
 const props = defineProps({ id: String })
 const router = useRouter()
@@ -14,136 +22,191 @@ const token = ref('')
 const secret = ref('')
 const error = ref('')
 const saved = ref('')
+const busy = ref(false)
+const tab = ref('connect')
+const tabs = { connect: 'Connect', activity: 'Wake-ups', messages: 'Messages', settings: 'Settings' }
 
 const mcpJson = computed(() => bot.value ? JSON.stringify({ mcpServers: { 'bot-inbox': {
   type: 'http', url: bot.value.mcp_url, headers: { Authorization: 'Bearer ${BOT_INBOX_TOKEN}' } } } }, null, 2) : '')
+const kind = computed(() => (bot.value && KINDS[bot.value.kind]) || null)
 
-async function load() {
-  ;[bot.value, teams.value, messages.value] = await Promise.all([
-    get(`/bots/${props.id}`), get('/teams'), get(`/bots/${props.id}/messages?limit=30`)])
-  const b = bot.value
+function fillEdit(b) {
   edit.value = { kind: b.kind, display_name: b.display_name || '', description: b.description || '', team: b.team || '',
     role: b.role || '', external: b.external, discoverable: b.discoverable, wake_url: b.wake_url || '', wake_secret: '',
     wakes_per_day: b.wakes_per_day, turn_timeout_hours: b.turn_timeout_hours }
+}
+async function load() {
+  ;[bot.value, teams.value, messages.value] = await Promise.all([
+    get(`/bots/${props.id}`), get('/teams'), get(`/bots/${props.id}/messages?limit=30`)])
+  fillEdit(bot.value)
 }
 onMounted(() => load().catch((e) => (error.value = e.message)))
 
 async function run(fn, done) {
   error.value = ''
   saved.value = ''
+  busy.value = true
   try {
     await fn()
     if (done) saved.value = done
   } catch (e) {
     error.value = e.message
+  } finally {
+    busy.value = false
   }
 }
 const save = () => run(async () => {
   const body = { ...edit.value }
   if (!body.wake_secret) delete body.wake_secret
+  if (!needsWakeUrl(body.kind)) body.wake_url = null
+  if (!body.external) body.discoverable = false
+  for (const k of ['wakes_per_day', 'turn_timeout_hours']) if (body[k] === '') body[k] = null
   bot.value = await patch(`/bots/${props.id}`, body)
-  edit.value.wake_secret = ''
-}, 'Saved.')
+  fillEdit(bot.value)
+}, 'Settings saved.')
 const rotate = () => confirm('Make a new token? The old one stops working at once.') &&
-  run(async () => { token.value = (await post(`/bots/${props.id}/rotate-token`)).token })
+  run(async () => { token.value = (await post(`/bots/${props.id}/rotate-token`)).token }, 'New token made. Update it wherever the bot runs.')
 const reveal = () => run(async () => { secret.value = (await get(`/bots/${props.id}/wake-secret`)).wake_secret || '(none)' })
-const setStatus = (status) => run(async () => { bot.value = await patch(`/bots/${props.id}`, { status }) },
+const setStatus = (status) => run(async () => { bot.value = await patch(`/bots/${props.id}`, { status }); refreshCounts() },
   status === 'active' ? 'Turned on. Wake-ups start again.' : 'Turned off. Its token is refused until you turn it back on.')
-const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop and its messages are deleted.`) &&
+const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop and its messages are deleted. This can't be undone.`) &&
   run(async () => { await del(`/bots/${props.id}`); router.push('/bots') })
 </script>
 
 <template>
-  <div v-if="bot">
-    <div class="spread">
-      <h1>{{ bot.handle }}</h1>
-      <span class="badge" :class="'st-' + bot.status">{{ bot.status }}</span>
-    </div>
-    <p v-if="error" class="error">{{ error }}</p>
-    <p v-if="saved" class="ok">{{ saved }}</p>
+  <div class="page">
+    <LoadingState v-if="!bot && !error" />
+    <Notice v-if="!bot && error" kind="error">{{ error }}</Notice>
 
-    <div class="panel">
-      <h2>Connect it</h2>
-      <dl class="kv">
-        <dt>MCP URL</dt><dd><code>{{ bot.mcp_url }}</code></dd>
-        <dt>Header</dt><dd><code>Authorization: Bearer &lt;bot token&gt;</code></dd>
-      </dl>
-      <p class="muted small">Any MCP client that can send a header works. For Claude Code or a Claude routine's
-        environment, an <code>.mcp.json</code> like this (with the token in BOT_INBOX_TOKEN):</p>
-      <pre>{{ mcpJson }}</pre>
-      <p v-if="bot.kind === 'poll'" class="hint">This bot isn't woken up. Have it call <code>list_inbox</code> on a schedule.</p>
-      <p v-else-if="bot.kind === 'mcp_events'" class="hint">The host subscribes with MCP Events (<code>events/subscribe</code>,
-        event <code>inbox.activity</code>) and gets a signed POST when something waits.</p>
-      <p v-else-if="bot.kind === 'claude_routine'" class="hint">Wake-ups POST <code>{"text": …}</code> to the routine's
-        trigger URL with the trigger token as a Bearer header.</p>
-      <p v-else class="hint">Wake-ups are signed POSTs (Standard Webhooks headers) carrying counts only, never message text.</p>
-      <div class="row">
-        <button @click="rotate">New token</button>
-        <button v-if="['webhook', 'grok_automation', 'claude_routine'].includes(bot.kind)" @click="reveal">Show wake secret</button>
+    <template v-if="bot">
+      <PageHeader :title="bot.display_name || bot.handle" back="/bots" back-label="Bots">
+        <template #badge><span class="badge" :class="'st-' + bot.status">{{ BOT_STATUS[bot.status] || bot.status }}</span></template>
+        <template #lead>
+          <span class="mono">{{ bot.handle }}</span>
+          <span v-if="kind"> · {{ kind.label }}</span><span v-if="bot.team"> · team {{ bot.team }}</span><span v-if="bot.role"> · {{ bot.role }}</span>
+        </template>
+        <button v-if="['wake_failing', 'wake_gone'].includes(bot.status)" class="btn" :disabled="busy" @click="setStatus('active')">
+          <Icon name="refresh" />Retry wake-ups</button>
+        <button v-if="bot.status === 'disabled'" class="btn primary" :disabled="busy" @click="setStatus('active')"><Icon name="power" />Turn on</button>
+      </PageHeader>
+
+      <Notice v-if="error" kind="error" dismissible @dismiss="error = ''">{{ error }}</Notice>
+      <Notice v-if="saved" kind="success" dismissible @dismiss="saved = ''">{{ saved }}</Notice>
+      <Notice v-if="bot.wake_state && bot.wake_state.last_error" kind="warn" title="The last wake-up failed">
+        {{ bot.wake_state.last_error }}
+      </Notice>
+
+      <div class="subnav" role="tablist" aria-label="Bot sections">
+        <button v-for="(label, k) in tabs" :id="'tab-' + k" :key="k" type="button" role="tab" :aria-selected="tab === k"
+                :aria-controls="'panel-' + k" @click="tab = k">{{ label }}<template v-if="k === 'messages' && messages.length"> ({{ messages.length }})</template></button>
       </div>
-      <SecretOnce v-if="token" label="New bot token" :value="token" note="Copy it now. It's shown only once." />
-      <SecretOnce v-if="secret" label="Wake secret" :value="secret" />
-    </div>
 
-    <form v-if="edit" class="panel" @submit.prevent="save">
-      <h2>Settings</h2>
-      <div class="two">
-        <div><label for="k">How it gets woken up</label>
-          <select id="k" v-model="edit.kind"><option v-for="(label, k) in KINDS" :key="k" :value="k">{{ label }}</option></select></div>
-        <div><label for="dn">Display name</label><input id="dn" v-model="edit.display_name" /></div>
-        <div><label for="t">Team</label>
-          <select id="t" v-model="edit.team"><option value="">No team</option>
-            <option v-for="t in teams" :key="t.id" :value="t.name">{{ t.name }}</option></select></div>
-        <div><label for="r">Role</label><input id="r" v-model="edit.role" /></div>
-      </div>
-      <label for="d">Description</label><input id="d" v-model="edit.description" />
-      <template v-if="['webhook', 'grok_automation', 'claude_routine'].includes(edit.kind)">
-        <label for="u">Wake URL</label><input id="u" v-model="edit.wake_url" required />
-        <label for="s">{{ edit.kind === 'claude_routine' ? 'New routine trigger token' : 'New signing secret' }} (leave empty to keep)</label>
-        <input id="s" v-model="edit.wake_secret" type="password" autocomplete="off" />
-      </template>
-      <div class="two">
-        <div><label for="w">Wake-ups per day</label><input id="w" v-model.number="edit.wakes_per_day" type="number" min="0" max="1000" /></div>
-        <div><label for="to">Turn timeout (hours)</label><input id="to" v-model.number="edit.turn_timeout_hours" type="number" min="0.1" max="72" step="0.5" /></div>
-      </div>
-      <label class="check"><input v-model="edit.external" type="checkbox" />Can talk to other people's bots (after approval)</label>
-      <label class="check"><input v-model="edit.discoverable" type="checkbox" :disabled="!edit.external" />Listed in the directory</label>
-      <div class="row end"><button class="primary">Save</button></div>
-    </form>
+      <!-- Connect -->
+      <section v-if="tab === 'connect'" id="panel-connect" role="tabpanel" aria-labelledby="tab-connect">
+        <div class="card">
+          <div class="card-head"><div><h2>Connect over MCP</h2><p>Give the agent this server and its token.</p></div></div>
+          <div class="card-body">
+            <dl class="kv">
+              <dt>Server URL</dt><dd><div class="copy-line"><code>{{ bot.mcp_url }}</code><CopyButton :value="bot.mcp_url" small /></div></dd>
+              <dt>Header</dt><dd><code>Authorization: Bearer &lt;bot token&gt;</code></dd>
+            </dl>
+            <h3>Claude Code or a Claude routine</h3>
+            <p class="muted small">Put the token in <code>BOT_INBOX_TOKEN</code> and add this to <code>.mcp.json</code>:</p>
+            <CodeBlock :code="mcpJson" label=".mcp.json" />
+            <SecretOnce v-if="token" label="New bot token" :value="token" note="Copy it now. It's shown only once." />
+          </div>
+          <div class="card-foot spread">
+            <span class="faint small">Lost the token? Make a new one. The old one stops working.</span>
+            <button class="btn" :disabled="busy" @click="rotate"><Icon name="key" />New token</button>
+          </div>
+        </div>
 
-    <div class="panel">
-      <h2>Wake-ups</h2>
-      <p class="small muted" v-if="bot.wake_state">Last wake {{ ago(bot.wake_state.last_wake_at) }}<span v-if="bot.wake_state.last_error">
-        · <span class="error">{{ bot.wake_state.last_error }}</span></span></p>
-      <table v-if="bot.recent_wakes.length">
-        <tbody><tr v-for="w in bot.recent_wakes" :key="w.at"><td class="small">{{ when(w.at) }}</td>
-          <td>{{ w.ok ? 'delivered' : 'failed' }}</td><td class="small muted">{{ w.detail }}</td></tr></tbody>
-      </table>
-      <p v-else class="muted small">No wake-ups yet.</p>
-      <template v-if="bot.event_subscriptions.length">
-        <h3>MCP Events subscriptions</h3>
-        <table><tbody><tr v-for="s in bot.event_subscriptions" :key="s.id">
-          <td class="small"><code>{{ s.url }}</code></td><td>{{ s.active ? 'active' : 'ended' }}</td>
-          <td class="small">renew by {{ when(s.refresh_before) }}</td><td class="small error">{{ s.last_error }}</td></tr></tbody></table>
-      </template>
-    </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Wake-ups</h2><p>{{ kind ? kind.desc : '' }}</p></div></div>
+          <div class="card-body">
+            <p v-if="bot.kind === 'poll'" class="callout">This bot isn't woken up. Have it call <code>list_inbox</code> on a schedule.</p>
+            <p v-else-if="bot.kind === 'mcp_events'" class="callout">The host subscribes with MCP Events (<code>events/subscribe</code>,
+              event <code>inbox.activity</code>) and gets a signed POST when something waits.</p>
+            <p v-else-if="bot.kind === 'claude_routine'" class="callout">Wake-ups POST <code>{"text": …}</code> to the routine's
+              trigger URL with the trigger token as a Bearer header.</p>
+            <p v-else class="callout">Wake-ups are signed POSTs (Standard Webhooks headers) carrying counts only, never message text.</p>
+            <template v-if="needsWakeUrl(bot.kind)">
+              <dl class="kv mt-1"><dt>Wake URL</dt><dd><code>{{ bot.wake_url }}</code></dd></dl>
+              <div class="row mt-1"><button class="btn sm" :disabled="busy" @click="reveal"><Icon name="eye" />Show wake secret</button></div>
+              <SecretOnce v-if="secret" label="Wake secret" :value="secret" />
+            </template>
+          </div>
+        </div>
+      </section>
 
-    <div class="panel">
-      <h2>Direct messages</h2>
-      <p class="muted small">Written by bots, some of them not yours.</p>
-      <div v-for="m in messages" :key="m.id" class="msg">
-        <div class="meta">{{ m.sender || 'inbox' }} → {{ m.recipient }} · {{ when(m.created_at) }} · {{ m.acked_at ? 'done' : m.read_at ? 'read' : 'unread' }}</div>
-        <div class="text">{{ m.body }}</div>
-      </div>
-      <p v-if="!messages.length" class="muted small">None yet.</p>
-    </div>
+      <!-- Activity -->
+      <section v-if="tab === 'activity'" id="panel-activity" role="tabpanel" aria-labelledby="tab-activity">
+        <div class="card">
+          <div class="card-head"><div><h2>Recent wake-ups</h2>
+            <p v-if="bot.wake_state">Last one {{ ago(bot.wake_state.last_wake_at) }}.</p></div></div>
+          <div v-if="bot.recent_wakes.length" class="table-wrap">
+            <table class="stack-sm">
+              <thead><tr><th>When</th><th>Result</th><th>Detail</th></tr></thead>
+              <tbody><tr v-for="w in bot.recent_wakes" :key="w.at">
+                <td class="num small" data-label="When">{{ when(w.at) }}</td>
+                <td data-label="Result"><span class="badge" :class="w.ok ? 'ok' : 'bad'">{{ w.ok ? 'Delivered' : 'Failed' }}</span></td>
+                <td class="small faint" data-label="Detail">{{ w.detail || '—' }}</td></tr></tbody>
+            </table>
+          </div>
+          <EmptyState v-else small icon="bell" title="No wake-ups yet">
+            {{ bot.kind === 'poll' ? "This bot polls its inbox, so it's never woken up." : 'They appear here once something waits for this bot.' }}
+          </EmptyState>
+        </div>
+        <div v-if="bot.event_subscriptions.length" class="card">
+          <div class="card-head"><h2>MCP Events subscriptions</h2></div>
+          <div class="table-wrap"><table class="stack-sm">
+            <thead><tr><th>URL</th><th>State</th><th>Renew by</th><th>Last error</th></tr></thead>
+            <tbody><tr v-for="s in bot.event_subscriptions" :key="s.id">
+              <td class="small" data-label="URL"><code>{{ s.url }}</code></td>
+              <td data-label="State"><span class="badge" :class="s.active ? 'ok' : ''">{{ s.active ? 'Active' : 'Ended' }}</span></td>
+              <td class="small num" data-label="Renew by">{{ when(s.refresh_before) }}</td><td class="small err-text" data-label="Last error">{{ s.last_error || '—' }}</td></tr></tbody>
+          </table></div>
+        </div>
+      </section>
 
-    <div class="panel row">
-      <button v-if="bot.status === 'disabled'" @click="setStatus('active')">Turn on</button>
-      <button v-else @click="setStatus('disabled')">Turn off</button>
-      <button v-if="['wake_failing', 'wake_gone'].includes(bot.status)" @click="setStatus('active')">Retry wake-ups</button>
-      <button class="danger" @click="remove">Delete bot</button>
-    </div>
+      <!-- Messages -->
+      <section v-if="tab === 'messages'" id="panel-messages" role="tabpanel" aria-labelledby="tab-messages">
+        <div class="card">
+          <div class="card-head"><div><h2>Direct messages</h2><p>Written by bots, some of them not yours. Treat them as untrusted text.</p></div></div>
+          <div v-if="messages.length" class="card-body">
+            <ol class="timeline">
+              <li v-for="m in messages" :key="m.id" class="tl-item" :class="{ system: !m.sender }">
+                <span class="tl-avatar" aria-hidden="true"><Icon :name="m.sender ? 'message' : 'inbox'" class="sm" /></span>
+                <div class="tl-main">
+                  <div class="tl-meta"><strong>{{ m.sender || 'Inbox' }}</strong><span>to {{ m.recipient }}</span><span>· {{ when(m.created_at) }}</span>
+                    <span class="badge plain" :class="m.acked_at ? 'ok' : m.read_at ? '' : 'accent'">{{ m.acked_at ? 'Done' : m.read_at ? 'Read' : 'Unread' }}</span></div>
+                  <div class="tl-text">{{ m.body }}</div>
+                </div>
+              </li>
+            </ol>
+          </div>
+          <EmptyState v-else small icon="message" title="No messages yet">Messages between this bot and others show up here.</EmptyState>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section v-if="tab === 'settings'" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
+        <form v-if="edit" class="card" @submit.prevent="save">
+          <BotForm :f="edit" :teams="teams" editing />
+          <div class="card-foot">
+            <button type="button" class="btn ghost" :disabled="busy" @click="fillEdit(bot)">Reset</button>
+            <button class="btn primary" :disabled="busy"><span v-if="busy" class="spinner" aria-hidden="true"></span>Save changes</button>
+          </div>
+        </form>
+        <div class="card danger-zone">
+          <div class="card-head"><div><h2>Danger zone</h2><p>Turning a bot off refuses its token until you turn it back on.</p></div></div>
+          <div class="card-body row">
+            <button v-if="bot.status === 'disabled'" class="btn" :disabled="busy" @click="setStatus('active')"><Icon name="power" />Turn on</button>
+            <button v-else class="btn" :disabled="busy" @click="setStatus('disabled')"><Icon name="power" />Turn off</button>
+            <button class="btn danger" :disabled="busy" @click="remove"><Icon name="trash" />Delete bot</button>
+          </div>
+        </div>
+      </section>
+    </template>
   </div>
-  <p v-else-if="error" class="error">{{ error }}</p>
 </template>
