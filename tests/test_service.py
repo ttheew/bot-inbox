@@ -39,8 +39,11 @@ async def test_bot_owner_checks(inbox, world):
         await inbox.owner_get_bot(world["s"], world["claude"]["id"])
     with pytest.raises(NotFound):
         await inbox.rotate_bot_token(world["s"], world["claude"]["id"])
-    with pytest.raises(InboxError, match="needs a wake URL"):
-        await inbox.create_bot(world["t"], "nourl", "webhook")
+    # A wake URL is optional at first: it can be added later on the bot's page.
+    nourl, _, secret = await inbox.create_bot(world["t"], "nourl", "webhook")
+    assert nourl["wake_url"] is None and secret
+    later = await inbox.update_bot(world["t"], nourl["id"], wake_url="https://example.com/hook")
+    assert later["wake_url"] == "https://example.com/hook"
     with pytest.raises(InboxError, match="already have a bot"):
         await inbox.create_bot(world["t"], "claude", "poll")
 

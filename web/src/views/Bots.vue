@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { get, KINDS, BOT_STATUS, ago, initials } from '../api.js'
+import { get, KINDS, BOT_STATUS, ago, initials, needsWakeUrl } from '../api.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Notice from '../components/Notice.vue'
@@ -34,7 +34,7 @@ const kindLabel = (k) => (KINDS[k] ? KINDS[k].short : k)
             </span>
             <span class="meta">
               <span class="chip" :title="KINDS[b.kind] ? KINDS[b.kind].desc : ''"><Icon :name="KINDS[b.kind] ? KINDS[b.kind].icon : 'bot'" class="sm" />{{ kindLabel(b.kind) }}</span>
-              <span class="faint">{{ b.inbox_count }} waiting · {{ b.kind === 'poll' ? 'polls itself' : 'woken ' + ago(b.last_wake_at) }}</span>
+              <span class="faint">{{ b.inbox_count }} waiting · {{ b.kind === 'poll' ? 'polls itself' : (needsWakeUrl(b.kind) && !b.wake_url) ? 'no wake URL yet' : 'woken ' + ago(b.last_wake_at) }}</span>
               <span class="badge" :class="'st-' + b.status">{{ BOT_STATUS[b.status] || b.status }}</span>
             </span>
             <Icon name="chevron" class="chev" />

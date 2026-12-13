@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, computed } from 'vue'
+import { onMounted, ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { get, post, patch, del, KINDS, BOT_STATUS, needsWakeUrl, when, ago, refreshCounts } from '../api.js'
 import Icon from '../components/Icon.vue'
@@ -8,7 +8,8 @@ import Notice from '../components/Notice.vue'
 import EmptyState from '../components/EmptyState.vue'
 import LoadingState from '../components/LoadingState.vue'
 import SecretOnce from '../components/SecretOnce.vue'
-import CodeBlock from '../components/CodeBlock.vue'
+import PlatformSetup from '../components/PlatformSetup.vue'
+import { PLATFORMS, savedPlatform, savePlatform } from '../platforms.js'
 import CopyButton from '../components/CopyButton.vue'
 import BotForm from '../components/BotForm.vue'
 
@@ -24,11 +25,12 @@ const error = ref('')
 const saved = ref('')
 const busy = ref(false)
 const tab = ref('connect')
+const platform = ref('claude_code')
+watch(platform, (p) => { if (bot.value) savePlatform(bot.value.id, p) })
 const tabs = { connect: 'Connect', activity: 'Wake-ups', messages: 'Messages', settings: 'Settings' }
 
-const mcpJson = computed(() => bot.value ? JSON.stringify({ mcpServers: { 'bot-inbox': {
-  type: 'http', url: bot.value.mcp_url, headers: { Authorization: 'Bearer ${BOT_INBOX_TOKEN}' } } } }, null, 2) : '')
 const kind = computed(() => (bot.value && KINDS[bot.value.kind]) || null)
+const noUrl = computed(() => !!bot.value && needsWakeUrl(bot.value.kind) && !bot.value.wake_url)
 
 function fillEdit(b) {
   edit.value = { kind: b.kind, display_name: b.display_name || '', description: b.description || '', team: b.team || '',
@@ -39,8 +41,10 @@ async function load() {
   ;[bot.value, teams.value, messages.value] = await Promise.all([
     get(`/bots/${props.id}`), get('/teams'), get(`/bots/${props.id}/messages?limit=30`)])
   fillEdit(bot.value)
+  platform.value = savedPlatform(bot.value.id, bot.value.kind)
 }
 onMounted(() => load().catch((e) => (error.value = e.message)))
+watch(() => props.id, () => { token.value = ''; secret.value = ''; tab.value = 'connect'; load().catch((e) => (error.value = e.message)) })
 
 async function run(fn, done) {
   error.value = ''
@@ -92,7 +96,11 @@ const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop an
 
       <Notice v-if="error" kind="error" dismissible @dismiss="error = ''">{{ error }}</Notice>
       <Notice v-if="saved" kind="success" dismissible @dismiss="saved = ''">{{ saved }}</Notice>
-      <Notice v-if="bot.wake_state && bot.wake_state.last_error" kind="warn" title="The last wake-up failed">
+      <Notice v-if="noUrl" kind="info" title="No wake URL yet">
+        Messages wait in the inbox until the bot checks. Add the URL on the Settings tab to have it woken up.
+        <button type="button" class="btn sm mt-1" @click="tab = 'settings'">Add wake URL</button>
+      </Notice>
+      <Notice v-else-if="bot.wake_state && bot.wake_state.last_error" kind="warn" title="The last wake-up failed">
         {{ bot.wake_state.last_error }}
       </Notice>
 
@@ -110,9 +118,13 @@ const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop an
               <dt>Server URL</dt><dd><div class="copy-line"><code>{{ bot.mcp_url }}</code><CopyButton :value="bot.mcp_url" small /></div></dd>
               <dt>Header</dt><dd><code>Authorization: Bearer &lt;bot token&gt;</code></dd>
             </dl>
-            <h3>Claude Code or a Claude routine</h3>
-            <p class="muted small">Put the token in <code>BOT_INBOX_TOKEN</code> and add this to <code>.mcp.json</code>:</p>
-            <CodeBlock :code="mcpJson" label=".mcp.json" />
+            <div class="select-row mt-1">
+              <label for="plat" class="mb-0">Set up from</label>
+              <select id="plat" v-model="platform">
+                <option v-for="(p, key) in PLATFORMS" :key="key" :value="key">{{ p.label }}</option>
+              </select>
+            </div>
+            <PlatformSetup :platform="platform" :mcp-url="bot.mcp_url" :handle="bot.handle" :token="token" />
             <SecretOnce v-if="token" label="New bot token" :value="token" note="Copy it now. It's shown only once." />
           </div>
           <div class="card-foot spread">
@@ -131,7 +143,7 @@ const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop an
               trigger URL with the trigger token as a Bearer header.</p>
             <p v-else class="callout">Wake-ups are signed POSTs (Standard Webhooks headers) carrying counts only, never message text.</p>
             <template v-if="needsWakeUrl(bot.kind)">
-              <dl class="kv mt-1"><dt>Wake URL</dt><dd><code>{{ bot.wake_url }}</code></dd></dl>
+              <dl class="kv mt-1"><dt>Wake URL</dt><dd><code v-if="bot.wake_url">{{ bot.wake_url }}</code><span v-else class="muted">Not set yet</span></dd></dl>
               <div class="row mt-1"><button class="btn sm" :disabled="busy" @click="reveal"><Icon name="eye" />Show wake secret</button></div>
               <SecretOnce v-if="secret" label="Wake secret" :value="secret" />
             </template>

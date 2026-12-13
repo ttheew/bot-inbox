@@ -28,7 +28,6 @@ from .security import (
 )
 
 KINDS = {"webhook", "grok_automation", "claude_routine", "mcp_events", "poll"}
-NEEDS_URL = {"webhook", "grok_automation", "claude_routine"}
 SIGNED_KINDS = {"webhook", "grok_automation"}
 FINAL = {"done", "declined", "stopped", "agreed"}
 OPEN_SQL = "('done','declined','stopped','agreed')"
@@ -97,8 +96,7 @@ class Inbox:
             raise InboxError(f"kind must be one of {sorted(KINDS)}")
         if not HANDLE_PART.match(name):
             raise InboxError("bot name must be 2-32 characters: lowercase letters, digits, _ or -")
-        if kind in NEEDS_URL and not wake_url:
-            raise InboxError(f"a {kind} bot needs a wake URL")
+        # A wake URL can be added later; until then the waker skips the bot and messages just wait.
         await self._check_wake_url(wake_url)
         generated = None
         if kind in SIGNED_KINDS and not wake_secret:
@@ -211,9 +209,6 @@ class Inbox:
                 team = sets.pop("team")
                 sets["team_id"] = await self._team_id(q, owner, team) if team else None
             kind = sets.get("kind", bot["kind"])
-            url = sets.get("wake_url", bot["wake_url"])
-            if kind in NEEDS_URL and not url:
-                raise InboxError(f"a {kind} bot needs a wake URL")
             if kind in SIGNED_KINDS and not (sets.get("wake_secret") or bot["wake_secret"]):
                 sets["wake_secret"] = self.box.seal(new_webhook_secret())
             for k, v in sets.items():
