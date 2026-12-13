@@ -42,7 +42,31 @@ async def test_claude_routine_wake_uses_bearer_and_text(inbox, world, settings):
     await w.tick()
     req = rec.calls[0]
     assert req.headers["authorization"] == "Bearer routine-token"
+    assert req.headers["anthropic-version"] == "2023-06-01"  # the fire endpoint returns 400 without it
+    assert req.headers["content-type"] == "application/json"
     assert "list_inbox" in json.loads(req.content)["text"]
+
+
+async def test_claude_routine_extra_headers_can_override_version(inbox, world, settings):
+    await inbox.update_bot(world["t"], world["claude"]["id"],
+                           wake_headers={"anthropic-version": "2026-10-21",
+                                         "anthropic-beta": "experimental-cc-routine-2026-04-01"})
+    rec = Recorder()
+    w = make_waker(inbox, settings, rec)
+    await inbox.send_message(world["lead"], CLAUDE, "hi")
+    await w.tick()
+    req = rec.calls[0]
+    assert req.headers["anthropic-version"] == "2026-10-21"
+    assert req.headers["anthropic-beta"] == "experimental-cc-routine-2026-04-01"
+    assert req.headers["authorization"] == "Bearer routine-token"
+
+
+async def test_webhook_wake_has_no_anthropic_version(inbox, world, settings):
+    rec = Recorder()
+    w = make_waker(inbox, settings, rec)
+    await inbox.send_message(world["claude"], LEAD, "hi")
+    await w.tick()
+    assert "anthropic-version" not in rec.calls[0].headers
 
 
 async def test_batching_and_repeat_suppression(inbox, world, settings, clock):

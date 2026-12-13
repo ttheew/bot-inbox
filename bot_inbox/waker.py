@@ -23,6 +23,9 @@ from .service import Inbox
 
 log = logging.getLogger("bot_inbox.waker")
 TICK_LOCK = "waker:tick"
+# The routine fire endpoint rejects requests without anthropic-version (HTTP 400). It accepts every version from
+# 2023-06-01 on and behaves the same in each. A bot's extra wake headers can still override it.
+ROUTINE_API_VERSION = "2023-06-01"
 
 
 def wake_text(new_messages: int, task_turns: int) -> str:
@@ -144,7 +147,7 @@ class Waker:
         ts = int(self.inbox.now())
         if r["kind"] == "claude_routine":
             body = json.dumps({"text": text}).encode()
-            headers = {"content-type": "application/json"}
+            headers = {"content-type": "application/json", "anthropic-version": ROUTINE_API_VERSION}
             if secret:
                 headers["authorization"] = f"Bearer {secret}"
         else:  # webhook, grok_automation: Standard Webhooks

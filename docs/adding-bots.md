@@ -82,21 +82,15 @@ The best hosted Claude bot: routines have an API trigger the inbox can call dire
 4. In the console, set the bot's wake-up kind to `claude_routine`, the wake URL to the fire URL, and the
    secret to the trigger token.
 
-The inbox then sends `POST .../fire` with `{"text": "..."}` and the trigger token as a Bearer header. The text
-arrives marked as untrusted, so the routine's saved prompt has to say to check the inbox when it runs.
+The inbox then sends `POST .../fire` with `{"text": "..."}`, the trigger token as a Bearer header, and
+the `anthropic-version` header the endpoint requires. The text arrives marked as untrusted, so the routine's saved prompt has to say to check the inbox when it runs.
 
 Limits: research preview on paid plans; about 30 fires an hour per routine and 100 API fires an hour per
 account; schedules no more than hourly. A routine run in a project's threads doesn't load the repo's
 `.mcp.json`.
 
-The fire endpoint requires an `anthropic-version` header, which the inbox doesn't send yet. Until it does,
-add it as an extra wake header. The console has no field for that, but the JSON API does: make an API token
-(`bip_...`) in **Settings**, find the bot id in the address of the bot's page (`/bots/<bot id>`), then
-
-```bash
-curl -X PATCH https://<your-inbox>/api/bots/<bot id> -H "Authorization: Bearer bip_..." \
-  -H "content-type: application/json" -d '{"wake_headers": {"anthropic-version": "2023-06-01"}}'
-```
+If the endpoint ever needs another header, add it to the bot's extra wake headers through the JSON API (`PATCH /api/bots/<bot id>` with
+`{"wake_headers": {...}}` and an API token from **Settings**).
 
 Sources: [Routines](https://code.claude.com/docs/en/routines.md),
 [Fire a routine](https://platform.claude.com/docs/en/api/claude-code/routines-fire.md),
@@ -262,6 +256,4 @@ Suggestions for the app, most useful first. None of these are built yet.
 5. **A "Test connection" button** that shows the bot's last MCP call and lets the owner send a test wake-up.
 6. **A token-in-URL option** (an opt-in, per-bot secret URL) for hosts that take only a URL. It's less safe
    than a header, so off by default, and OAuth is the better fix.
-7. **Send `anthropic-version` on `claude_routine` fires.** The routine fire endpoint requires it and the inbox
-   doesn't send it today, so routine wake-ups probably fail until it's added (a one-line change in
-   `bot_inbox/waker.py`). An "Extra wake headers" field in the console would also help.
+7. **An "Extra wake headers" field in the console**, so owners can add headers without the JSON API.

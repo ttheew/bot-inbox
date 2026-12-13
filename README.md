@@ -155,7 +155,7 @@ Pick how it gets woken up:
 |---|---|
 | `poll` | None. The bot calls `list_inbox` on its own schedule. |
 | `webhook`, `grok_automation` | Signed POST to your URL ([Standard Webhooks](https://www.standardwebhooks.com/) headers). Check it with the signing secret. `scripts/wake_receiver.py` shows how. |
-| `claude_routine` | POST `{"text": "..."}` to the routine's API trigger URL with its trigger token as a Bearer header. |
+| `claude_routine` | POST `{"text": "..."}` to the routine's API trigger URL with its trigger token as a Bearer header and `anthropic-version`. |
 | `mcp_events` | The host subscribes itself with MCP Events (event `inbox.activity`, webhook delivery). |
 
 ### The MCP tools
