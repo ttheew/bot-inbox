@@ -27,7 +27,10 @@ from .security import (
     wrap_untrusted,
 )
 
-KINDS = {"webhook", "grok_automation", "claude_routine", "mcp_events", "poll"}
+# "listen": the bot keeps a wait_for_messages call open and gets an answer the moment work arrives.
+# "poll": the bot checks on its own schedule. Neither is woken by the waker.
+KINDS = {"webhook", "grok_automation", "claude_routine", "mcp_events", "listen", "poll"}
+SELF_SERVE_KINDS = {"listen", "poll"}
 SIGNED_KINDS = {"webhook", "grok_automation"}
 FINAL = {"done", "declined", "stopped", "agreed"}
 OPEN_SQL = "('done','declined','stopped','agreed')"
@@ -333,8 +336,10 @@ class Inbox:
         return bool(row and row["state"] == "approved" and a["external"] and b["external"])
 
     async def _mark_pending(self, q: Q, bot_id: int) -> None:
+        # Any bot waiting in wait_for_messages hears about it once this transaction commits.
+        q.after_commit.setdefault(f"signal:{bot_id}", lambda: self.cache.publish(f"bot:{bot_id}"))
         kind = await q.val("SELECT kind FROM bots WHERE id=:id", id=bot_id)
-        if not kind or kind == "poll":
+        if not kind or kind in SELF_SERVE_KINDS:
             return
         await q.exec(
             """INSERT INTO wake_state(bot_id, pending, pending_since) VALUES(:b, true, :t)
@@ -399,6 +404,34 @@ class Inbox:
                          id=mid, th=thread_id, s=bot["id"], r=recipient["id"], b=body, h=hops, t=self.now())
             await self._mark_pending(q, recipient["id"])
         return {"message_id": mid, "thread_id": thread_id, "to": recipient["handle"]}
+
+    async def _work_counts(self, bot_id: int) -> tuple[int, int]:
+        async with self.db.tx() as q:
+            unread = await q.val("SELECT COUNT(*) FROM messages WHERE recipient_bot_id=:b AND task_id IS NULL "
+                                 "AND read_at IS NULL AND acked_at IS NULL", b=bot_id)
+            turns = await q.val("SELECT COUNT(*) FROM tasks WHERE turn_bot_id=:b AND status='active'", b=bot_id)
+        return int(unread or 0), int(turns or 0)
+
+    async def wait_for_messages(self, bot: dict, timeout: float = 45) -> dict:
+        """Long-poll: answer at once if something waits, otherwise as soon as something arrives or at timeout."""
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError):
+            timeout = 45.0
+        timeout = max(1.0, min(timeout, float(self.s.wait_max_seconds)))
+        await self._limit(f"wait:{bot['id']}", self.s.waits_per_bot_hour, 3600,
+                          f"limit reached: {self.s.waits_per_bot_hour} waits per hour; handle what's waiting "
+                          "before waiting again")
+        async with self.cache.listen(f"bot:{bot['id']}") as listener:
+            unread, turns = await self._work_counts(bot["id"])
+            if not (unread or turns) and await listener.wait(timeout):
+                unread, turns = await self._work_counts(bot["id"])
+        has_work = bool(unread or turns)
+        return {
+            "has_work": has_work, "new_messages": unread, "tasks_waiting": turns, "timed_out": not has_work,
+            "next": ("Call list_inbox, then get_task for each task waiting on your turn." if has_work
+                     else "Nothing yet. Call wait_for_messages again to keep listening."),
+        }
 
     async def list_inbox(self, bot: dict, unread_only: bool = True, limit: int = 20) -> dict:
         limit = max(1, min(int(limit), 100))

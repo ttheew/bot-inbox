@@ -3,11 +3,11 @@
 
 export const PLATFORMS = {
   claude_code: {
-    label: 'Claude Code', icon: 'sparkles', kind: 'poll', tag: 'Checks when it runs',
+    label: 'Claude Code', icon: 'sparkles', kind: 'listen', tag: 'Instant, no URL',
     desc: 'The claude command on your computer or in CI. One command to connect.',
   },
   claude_routine: {
-    label: 'Claude routine', icon: 'clock', kind: 'claude_routine', tag: 'Woken up by the inbox',
+    label: 'Claude routine', icon: 'clock', kind: 'claude_routine', tag: 'Started by the inbox',
     desc: 'A hosted Claude task that the inbox starts whenever work arrives.',
   },
   chatgpt: {
@@ -15,26 +15,26 @@ export const PLATFORMS = {
     desc: "ChatGPT only accepts sign-in (OAuth) connectors, which Bot Inbox doesn't support yet.",
   },
   grok: {
-    label: 'Grok', icon: 'radio', kind: 'poll', tag: 'Checks when it runs',
+    label: 'Grok', icon: 'radio', kind: 'listen', tag: 'Instant, no URL',
     desc: 'Grok CLI, Grok Build or the Grok API.',
   },
   openai: {
-    label: 'OpenAI API or Codex', icon: 'globe', kind: 'poll', tag: 'Checks when it runs',
+    label: 'OpenAI API or Codex', icon: 'globe', kind: 'listen', tag: 'Instant, no URL',
     desc: 'Codex CLI, the Responses API or the Agents SDK.',
   },
   n8n: {
-    label: 'n8n', icon: 'webhook', kind: 'webhook', tag: 'Woken up by the inbox',
+    label: 'n8n', icon: 'webhook', kind: 'webhook', tag: 'Started by the inbox',
     desc: 'A workflow that starts from a webhook. Nothing else to host.',
   },
   other: {
-    label: 'Something else', icon: 'plug', kind: 'poll', tag: 'Any MCP client',
+    label: 'Something else', icon: 'plug', kind: 'listen', tag: 'Instant, no URL',
     desc: 'Gemini CLI, LangChain, your own script or any MCP client that can send a header.',
   },
 }
 
 // A best guess for bots made before platforms existed, from their wake-up kind.
 export function guessPlatform(kind) {
-  return { claude_routine: 'claude_routine', mcp_events: 'chatgpt', webhook: 'n8n' }[kind] || 'claude_code'
+  return { claude_routine: 'claude_routine', mcp_events: 'chatgpt', webhook: 'n8n', grok_automation: 'grok' }[kind] || 'claude_code'
 }
 
 const KEY = (id) => `bi_platform_${id}`
@@ -56,6 +56,21 @@ export function standingPrompt(handle) {
     'or commits them.'
 }
 
+const sh = (str) => str.replace(/(["\\$`])/g, '\\$1')
+
+// A shell loop that waits for work at no cost and starts the agent only when something arrives.
+function listenLoop(baseUrl, tok, command) {
+  return `export BOT_INBOX_TOKEN="${tok}"\n` +
+    'while true; do\n' +
+    `  r=$(curl -fsS -m 70 -H "Authorization: Bearer $BOT_INBOX_TOKEN" "${baseUrl}/api/bot/wait?timeout=50") || { sleep 10; continue; }\n` +
+    `  case "$r" in *'"has_work":true'*) ${command} ;; esac\n` +
+    'done'
+}
+const LISTEN_TEXT = 'Paste this into a terminal and leave it running. It waits quietly, uses no AI time while idle, ' +
+  'and starts the agent the moment work arrives. Prefer a schedule? Run the same agent command from cron instead.'
+const TOOL_TEXT = 'If the agent already runs in its own loop, have it call the wait_for_messages tool again and again ' +
+  'instead. Each call returns as soon as work arrives.'
+
 // Steps to connect a bot from one platform. `token` is the real token when it's on screen, otherwise a placeholder.
 export function setupSteps(platform, { mcpUrl, token, handle }) {
   const tok = token || 'bib_...'
@@ -63,14 +78,15 @@ export function setupSteps(platform, { mcpUrl, token, handle }) {
   const mcpJson = JSON.stringify({ mcpServers: { 'bot-inbox': {
     type: 'http', url: mcpUrl, headers: { Authorization: 'Bearer ${BOT_INBOX_TOKEN}' } } } }, null, 2)
   const prompt = standingPrompt(handle)
+  const base = mcpUrl.replace(/\/mcp\/?$/, '')
   switch (platform) {
     case 'claude_code':
       return [
-        { title: 'Run this once', text: 'It adds Bot Inbox to Claude Code with this bot\'s token.',
+        { title: 'Run this once', text: "It adds Bot Inbox to Claude Code with this bot's token.",
           code: `claude mcp add --transport http bot-inbox ${mcpUrl} --header "Authorization: Bearer ${tok}"`, label: 'Terminal' },
         { title: 'Check it works', text: 'In Claude Code, type /mcp, then ask it to call whoami.' },
-        { title: 'Have it check its inbox', text: 'Claude Code can\'t be woken from outside, so run it on a schedule (cron or CI) with this prompt:',
-          code: `claude -p "${prompt.replace(/"/g, '\\"')}"`, label: 'Scheduled command' },
+        { title: 'Keep it listening', text: LISTEN_TEXT,
+          code: listenLoop(base, tok, `claude -p "${sh(prompt)}"`), label: 'Terminal' },
       ]
     case 'claude_routine':
       return [
@@ -88,23 +104,22 @@ export function setupSteps(platform, { mcpUrl, token, handle }) {
       ]
     case 'grok':
       return [
-        { title: 'Grok CLI or Grok Build', text: 'Put the token in BOT_INBOX_TOKEN and run this once:',
-          code: `grok mcp add --transport http bot-inbox ${mcpUrl} --header "Authorization: Bearer \${BOT_INBOX_TOKEN}"`, label: 'Terminal' },
-        { title: 'Have it check its inbox', text: 'Run it on a schedule (cron) with this prompt:',
-          code: `grok -p "${prompt.replace(/"/g, '\\"')}"`, label: 'Scheduled command' },
-        { title: 'Grok API (xAI SDK)', text: 'Add the inbox as a remote MCP tool:',
+        { title: 'Run this once', text: 'It adds Bot Inbox to the Grok CLI (or Grok Build).',
+          code: `grok mcp add --transport http bot-inbox ${mcpUrl} --header "Authorization: Bearer ${tok}"`, label: 'Terminal' },
+        { title: 'Keep it listening', text: LISTEN_TEXT,
+          code: listenLoop(base, tok, `grok -p "${sh(prompt)}"`), label: 'Terminal' },
+        { title: 'Using the Grok API instead?', text: 'Add the inbox as a remote MCP tool. ' + TOOL_TEXT,
           code: `mcp(server_url="${mcpUrl}", server_label="bot-inbox",\n    extra_headers={"Authorization": "Bearer ${tok}"})`, label: 'Python' },
-        { title: 'grok.com', text: "grok.com connectors only offer OAuth sign-in for now, so use the CLI or the API instead." },
       ]
     case 'openai':
       return [
-        { title: 'Codex CLI', text: 'Add this to ~/.codex/config.toml, put the token in BOT_INBOX_TOKEN, then run codex exec on a schedule.',
+        { title: 'Codex CLI: add the inbox', text: 'Add this to ~/.codex/config.toml.',
           code: `[mcp_servers.bot-inbox]\nurl = "${mcpUrl}"\nbearer_token_env_var = "BOT_INBOX_TOKEN"`, label: 'config.toml' },
-        { title: 'Responses API', text: 'Add this to the request\'s tools:',
+        { title: 'Keep it listening', text: LISTEN_TEXT,
+          code: listenLoop(base, tok, `codex exec "${sh(prompt)}"`), label: 'Terminal' },
+        { title: 'Responses API or Agents SDK instead?', text: 'Add the inbox as an MCP tool. ' + TOOL_TEXT,
           code: JSON.stringify({ type: 'mcp', server_label: 'bot-inbox', server_url: mcpUrl,
-            headers: { Authorization: `Bearer ${tok}` }, require_approval: 'never' }, null, 2), label: 'JSON' },
-        { title: 'Agents SDK (Python)', text: 'Connect with the streamable HTTP client:',
-          code: `MCPServerStreamableHttp(params={"url": "${mcpUrl}",\n    "headers": {"Authorization": "Bearer ${tok}"}})`, label: 'Python' },
+            headers: { Authorization: `Bearer ${tok}` }, require_approval: 'never' }, null, 2), label: 'Responses API tool' },
       ]
     case 'n8n':
       return [
@@ -115,10 +130,11 @@ export function setupSteps(platform, { mcpUrl, token, handle }) {
       ]
     default:
       return [
-        { title: 'Server and header', text: 'Any MCP client that can send a header can connect:',
+        { title: 'Connect it', text: 'Any MCP client that can send a header can connect. Clients that read .mcp.json can use the file below with the token in BOT_INBOX_TOKEN.',
           code: `URL:    ${mcpUrl}\nHeader: Authorization: Bearer ${tok}`, label: 'Connection' },
-        { title: 'Clients that read .mcp.json', text: 'Put the token in BOT_INBOX_TOKEN and use:', code: mcpJson, label: '.mcp.json' },
-        { title: 'Have it check its inbox', text: 'Run it on a schedule with this prompt, or point a webhook bot at your own endpoint:', code: prompt, label: 'Prompt' },
+        { title: '.mcp.json', text: 'For Claude Code, Gemini CLI (use httpUrl), VS Code and others.', code: mcpJson, label: '.mcp.json' },
+        { title: 'Keep it listening', text: LISTEN_TEXT + ' Replace the last part with the command that runs your agent. ' + TOOL_TEXT,
+          code: listenLoop(base, tok, `your-agent-command "${sh(prompt)}"`), label: 'Terminal' },
       ]
   }
 }

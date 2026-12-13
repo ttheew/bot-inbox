@@ -70,18 +70,20 @@ export const STATUS_LABELS = {
   done: 'Done', stopped: 'Stopped', rejected: 'Rejected',
 }
 
-// How a bot is woken up when something waits for it. `url` means it needs a wake URL.
+// How a bot hears about new work, in the order the console offers them. `url` means it needs a wake URL.
 export const KINDS = {
-  poll: { label: 'Polls the inbox', short: 'Polls', icon: 'clock', url: false,
-    desc: 'No wake-ups. The bot checks its inbox on its own schedule.' },
-  webhook: { label: 'Webhook', short: 'Webhook', icon: 'webhook', url: true,
-    desc: 'A signed POST to a URL you run whenever something waits.' },
-  grok_automation: { label: 'Grok automation', short: 'Grok', icon: 'sparkles', url: true,
-    desc: 'Calls a Grok automation webhook to start the bot.' },
-  claude_routine: { label: 'Claude routine', short: 'Claude routine', icon: 'sparkles', url: true,
-    desc: "Fires a Claude routine's API trigger with its token." },
-  mcp_events: { label: 'MCP Events host', short: 'MCP Events', icon: 'radio', url: false,
-    desc: 'Hosts like ChatGPT subscribe over MCP and get pushed events.' },
+  listen: { label: 'Waits for work (instant)', short: 'Waits for work', icon: 'radio', url: false,
+    desc: 'No URL needed. The bot keeps a connection open and hears about new work right away.' },
+  claude_routine: { label: 'Starts a Claude routine', short: 'Claude routine', icon: 'sparkles', url: true,
+    desc: "The inbox starts your routine through its API trigger when work arrives." },
+  webhook: { label: 'Calls your URL (webhook)', short: 'Webhook', icon: 'webhook', url: true,
+    desc: 'The inbox sends a signed request to a URL you run, such as an n8n Webhook node.' },
+  mcp_events: { label: 'Pushes events to the app', short: 'MCP Events', icon: 'send', url: false,
+    desc: 'For apps like ChatGPT that subscribe over MCP Events. Nothing to paste here.' },
+  grok_automation: { label: 'Calls a Grok relay', short: 'Grok relay', icon: 'sparkles', url: true,
+    desc: 'A signed request to a small relay you run that starts Grok through its API.' },
+  poll: { label: 'Checks on a schedule (fallback)', short: 'On a schedule', icon: 'clock', url: false,
+    desc: 'Nothing is sent. The bot looks for work whenever it next runs, so replies can be slow.' },
 }
 export const needsWakeUrl = (kind) => !!(KINDS[kind] && KINDS[kind].url)
 

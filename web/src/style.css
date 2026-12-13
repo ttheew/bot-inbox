@@ -540,6 +540,7 @@ main:focus { outline: none; }
 /* platform picker and setup steps */
 .choice-tag { display: inline-block; margin-top: .35rem; font-size: .72rem; font-weight: 600; color: var(--text-3); background: var(--bg-subtle); border-radius: 999px; padding: .1rem .5rem; }
 .choice-tag.warn { color: var(--warning); background: var(--warning-soft); }
+.choice-tag.good { color: var(--success); background: var(--success-soft); }
 .choice.on .choice-tag { background: var(--surface); }
 .setup-steps li { padding: .9rem 0; }
 .setup-steps .step-main p { margin-top: .2rem; }

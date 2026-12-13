@@ -130,6 +130,8 @@ class Settings:
     summary_due_after: int = 30
     turn_timeout_hours: float = 2.0
     poll_turn_timeout_hours: float = 14.0
+    wait_max_seconds: int = field(default_factory=lambda: _int("WAIT_MAX_SECONDS", 50))
+    waits_per_bot_hour: int = field(default_factory=lambda: _int("LIMIT_WAITS_PER_BOT_HOUR", 600))
     auth_cache_seconds: int = 60
 
     def check(self) -> None:

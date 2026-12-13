@@ -287,6 +287,16 @@ def build_api(get_inbox: Callable[[], Inbox], get_accounts: Callable[[], Account
         return {"ok": True}
 
     # ------------------------------------------------------------------ dashboard
+    # ------------------------------------------------------------------ for bots (bot token)
+    @r.get("/bot/wait")
+    async def bot_wait(request: Request, timeout: float = 45) -> dict:
+        """Long-poll for scripts: the same as the wait_for_messages tool, with the bot token as Bearer."""
+        auth = request.headers.get("authorization", "")
+        bot = await get_inbox().auth_bot(auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        if not bot:
+            raise HTTPException(401, "send the bot token as Authorization: Bearer bib_...")
+        return await get_inbox().wait_for_messages(bot, timeout)
+
     @r.get("/overview")
     async def overview(user: dict = Depends(current_user)) -> dict:
         return await get_inbox().owner_overview(user)

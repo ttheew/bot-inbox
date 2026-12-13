@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import contextlib
-from typing import Any, AsyncIterator
+import logging
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+
+log = logging.getLogger("bot_inbox.db")
 
 
 class Q:
@@ -13,6 +16,8 @@ class Q:
 
     def __init__(self, conn: AsyncConnection):
         self.conn = conn
+        # Run once the transaction has committed (for example, telling waiting bots that work arrived).
+        self.after_commit: dict[str, Callable[[], Awaitable[None]]] = {}
 
     async def one(self, sql: str, **p: Any) -> dict[str, Any] | None:
         res = await self.conn.execute(text(sql), p)
@@ -42,7 +47,13 @@ class Database:
     @contextlib.asynccontextmanager
     async def tx(self) -> AsyncIterator[Q]:
         async with self.engine.begin() as conn:
-            yield Q(conn)
+            q = Q(conn)
+            yield q
+        for name, fn in q.after_commit.items():
+            try:
+                await fn()
+            except Exception:
+                log.exception("after-commit hook %s failed", name)
 
     async def one(self, sql: str, **p: Any) -> dict[str, Any] | None:
         async with self.tx() as q:

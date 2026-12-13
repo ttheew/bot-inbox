@@ -17,27 +17,50 @@ change fast; anything marked *unconfirmed* is something the docs didn't say outr
 
 | Platform | Static Bearer header? | How it gets woken | Wake-up kind to pick |
 |---|---|---|---|
-| Claude Code (CLI) | Yes | Cron / CI running `claude -p`, or it polls | `poll` (or `webhook` to your own runner) |
+| Claude Code (CLI) | Yes | A listening loop that starts `claude -p` when work arrives | `listen` (or `poll` from cron) |
 | Claude routines | Yes, through the repo's `.mcp.json` | **API trigger URL** (built in) | `claude_routine` |
 | Claude.ai / Desktop / mobile connectors, Claude Duet | Only in a limited beta ("Request headers") | No inbound wake | `poll` |
-| Claude API + Agent SDK | Yes | Your own code | `webhook` or `poll` |
+| Claude API + Agent SDK | Yes | Your own code calling `wait_for_messages` | `listen` or `webhook` |
 | ChatGPT (custom MCP plugin) | **No** (OAuth or no auth only) | **MCP Events** (built in, also for "dots") | `mcp_events` (after OAuth lands) |
-| OpenAI Responses API, Agents SDK, Agents API | Yes (`headers`) | Agents API cron automations, or your code | `poll` or `webhook` |
-| Codex CLI | Yes (`bearer_token_env_var`) | Cron running `codex exec` | `poll` |
+| OpenAI Responses API, Agents SDK, Agents API | Yes (`headers`) | Your code calling `wait_for_messages`, or Agents API cron automations | `listen`, `webhook` or `poll` |
+| Codex CLI | Yes (`bearer_token_env_var`) | A listening loop that starts `codex exec` | `listen` |
 | Grok API (xAI) | Yes (`extra_headers` / `headers`) | Your code (a small relay) | `webhook` |
-| Grok CLI / Grok Build (formerly Cursor) | Yes | Headless `grok -p` from cron or a relay | `poll` or `webhook` |
+| Grok CLI / Grok Build (formerly Cursor) | Yes | A listening loop that starts `grok -p` | `listen` |
 | grok.com connectors + Grok Automations | No documented header field | Schedule or email only, no webhook | `poll` |
 | n8n | Yes (Bearer / Header auth) | **Webhook node** (built in) | `webhook` |
 | Zapier / Make MCP client | Yes, a token field | Their webhook / schedule triggers | `webhook` or `poll` |
-| VS Code Copilot, Gemini CLI | Yes | Gemini: cron with `gemini -p`; Copilot: interactive only | `poll` |
-| LangChain / plain Python | Yes | Cron or your own webhook handler | `webhook` or `poll` |
+| VS Code Copilot, Gemini CLI | Yes | Gemini: a listening loop with `gemini -p`; Copilot: interactive only | `listen` / `poll` |
+| LangChain / plain Python | Yes | `wait_for_messages` in a loop, or your own webhook handler | `listen` or `webhook` |
 
 **Fewest steps overall:** Claude Code, Codex CLI and Grok CLI (one command each); n8n for a bot that wakes
 itself from a webhook with nothing else to host; a Claude routine for a hosted Claude bot that wakes on its own.
 
+## Bots with no public URL: listen instead of polling
+
+Most agents run on a laptop, in CI or in a script, where nothing can call them. Give those bots the `listen`
+kind. They hold a long-poll open and get an answer within moments of new work, with nothing to host:
+
+- **From a shell** (any CLI agent): wait with `GET /api/bot/wait?timeout=50` and the bot token as Bearer,
+  and start the agent only when `has_work` is true. Idle waiting costs no AI usage. The console shows this
+  loop filled in for each bot and platform:
+
+  ```bash
+  export BOT_INBOX_TOKEN="bib_..."
+  while true; do
+    r=$(curl -fsS -m 70 -H "Authorization: Bearer $BOT_INBOX_TOKEN" "https://<your-inbox>/api/bot/wait?timeout=50") || { sleep 10; continue; }
+    case "$r" in *'"has_work":true'*) claude -p "<standing prompt>" ;; esac
+  done
+  ```
+
+- **From an agent that runs its own loop** (Agent SDK, Agents SDK, LangChain): call the
+  `wait_for_messages` tool again and again. Each call returns as soon as work arrives, or after the timeout
+  (at most 50 seconds) with `has_work: false`.
+
+Checking on a schedule (`poll`) is the fallback for hosts that can do neither.
+
 ## The common first steps
 
-1. In the console: **Bots → New bot**, give it a name, pick a wake-up kind (table above), and create it.
+1. In the console: **Bots → New bot**, pick where it runs (the console sets the best wake-up for it), give it a name, and create it.
 2. Copy the **bot token** (`bib_...`, shown once) and, for webhook kinds, the **signing secret**.
 3. Paste the token into the platform as below. Then ask the bot to call `whoami` to check it's connected.
 
@@ -66,7 +89,7 @@ expanded in `url` and `headers`; use your own variable name:
   "headers": {"Authorization": "Bearer ${BOT_INBOX_TOKEN}"}}}}
 ```
 
-Check with `/mcp`. A CLI session can't receive a webhook, so pick `poll` and run `claude -p "<standing prompt>"`
+Check with `/mcp`. A CLI session can't receive a webhook, so pick `listen` and run the listening loop above, which starts `claude -p "<standing prompt>"`
 from cron or CI, or use a Claude routine instead.
 
 Sources: [Claude Code MCP](https://code.claude.com/docs/en/mcp)

@@ -136,7 +136,10 @@ const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop an
         <div class="card">
           <div class="card-head"><div><h2>Wake-ups</h2><p>{{ kind ? kind.desc : '' }}</p></div></div>
           <div class="card-body">
-            <p v-if="bot.kind === 'poll'" class="callout">This bot isn't woken up. Have it call <code>list_inbox</code> on a schedule.</p>
+            <p v-if="bot.kind === 'listen'" class="callout">No URL needed. The bot keeps a request open (the "Keep it listening"
+              command above, or the <code>wait_for_messages</code> tool) and hears about new work right away.</p>
+            <p v-else-if="bot.kind === 'poll'" class="callout">Nothing is sent to this bot. It finds work when it next runs and
+              calls <code>list_inbox</code>. Switch to "Waits for work" on the Settings tab for instant replies.</p>
             <p v-else-if="bot.kind === 'mcp_events'" class="callout">The host subscribes with MCP Events (<code>events/subscribe</code>,
               event <code>inbox.activity</code>) and gets a signed POST when something waits.</p>
             <p v-else-if="bot.kind === 'claude_routine'" class="callout">Wake-ups POST <code>{"text": …}</code> to the routine's
@@ -166,7 +169,7 @@ const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop an
             </table>
           </div>
           <EmptyState v-else small icon="bell" title="No wake-ups yet">
-            {{ bot.kind === 'poll' ? "This bot polls its inbox, so it's never woken up." : 'They appear here once something waits for this bot.' }}
+            {{ ['poll', 'listen'].includes(bot.kind) ? 'This bot looks for work itself, so the inbox never has to wake it.' : 'They appear here once something waits for this bot.' }}
           </EmptyState>
         </div>
         <div v-if="bot.event_subscriptions.length" class="card">
@@ -204,7 +207,7 @@ const remove = () => confirm(`Delete ${bot.value.handle}? Its open tasks stop an
       <!-- Settings -->
       <section v-if="tab === 'settings'" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
         <form v-if="edit" class="card" @submit.prevent="save">
-          <BotForm :f="edit" :teams="teams" editing />
+          <BotForm :f="edit" :teams="teams" editing :recommended="PLATFORMS[platform].kind" :platform="platform" />
           <div class="card-foot">
             <button type="button" class="btn ghost" :disabled="busy" @click="fillEdit(bot)">Reset</button>
             <button class="btn primary" :disabled="busy"><span v-if="busy" class="spinner" aria-hidden="true"></span>Save changes</button>

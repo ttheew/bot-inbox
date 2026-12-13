@@ -1,8 +1,11 @@
-"""Redis: a short-lived cache for token lookups and sessions, fixed-window rate limits, and locks."""
+"""Redis: a short-lived cache for token lookups and sessions, fixed-window rate limits, locks, and the
+pub/sub signal that wakes bots waiting in wait_for_messages."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
-from typing import Any
+from typing import Any, AsyncIterator
 
 import redis.asyncio as aioredis
 
@@ -66,3 +69,34 @@ class Cache:
     async def once(self, key: str, ttl: int) -> bool:
         """True the first time a key is seen within ttl seconds (for deduplicating deliveries)."""
         return bool(await self.r.set(f"{self.p}once:{key}", "1", nx=True, ex=ttl))
+
+    # ------------------------------------------------------------------ signals for long-polling bots
+    async def publish(self, channel: str, message: str = "1") -> None:
+        await self.r.publish(f"{self.p}ch:{channel}", message)
+
+    @contextlib.asynccontextmanager
+    async def listen(self, channel: str) -> AsyncIterator["Listener"]:
+        """Subscribe before checking state, so a signal sent in between isn't missed."""
+        ps = self.r.pubsub()
+        await ps.subscribe(f"{self.p}ch:{channel}")
+        try:
+            yield Listener(ps)
+        finally:
+            with contextlib.suppress(Exception):
+                await ps.unsubscribe()
+            await ps.aclose()
+
+
+class Listener:
+    def __init__(self, ps: Any):
+        self.ps = ps
+
+    async def wait(self, timeout: float) -> bool:
+        """True as soon as a signal arrives, False after timeout seconds."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while (left := deadline - loop.time()) > 0:
+            msg = await self.ps.get_message(ignore_subscribe_messages=True, timeout=min(left, 5.0))
+            if msg is not None:
+                return True
+        return False

@@ -34,7 +34,7 @@ const kindLabel = (k) => (KINDS[k] ? KINDS[k].short : k)
             </span>
             <span class="meta">
               <span class="chip" :title="KINDS[b.kind] ? KINDS[b.kind].desc : ''"><Icon :name="KINDS[b.kind] ? KINDS[b.kind].icon : 'bot'" class="sm" />{{ kindLabel(b.kind) }}</span>
-              <span class="faint">{{ b.inbox_count }} waiting · {{ b.kind === 'poll' ? 'polls itself' : (needsWakeUrl(b.kind) && !b.wake_url) ? 'no wake URL yet' : 'woken ' + ago(b.last_wake_at) }}</span>
+              <span class="faint">{{ b.inbox_count }} waiting · {{ b.kind === 'listen' ? 'waits for work' : b.kind === 'poll' ? 'checks on a schedule' : (needsWakeUrl(b.kind) && !b.wake_url) ? 'no wake URL yet' : 'woken ' + ago(b.last_wake_at) }}</span>
               <span class="badge" :class="'st-' + b.status">{{ BOT_STATUS[b.status] || b.status }}</span>
             </span>
             <Icon name="chevron" class="chev" />
